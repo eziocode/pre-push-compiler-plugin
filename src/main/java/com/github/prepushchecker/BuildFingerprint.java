@@ -45,13 +45,17 @@ import java.util.concurrent.TimeUnit;
  * reused by the following push. Switching branches changes the index and therefore
  * the fingerprint.
  *
+ * <p>Only paths the compiler can see are hashed (sources and build files, see
+ * {@link #isFingerprinted}): a changed log, note or report keeps the fingerprint.
+ *
  * <p>All git calls use {@code --no-optional-locks}, so computing a fingerprint never
  * rewrites {@code .git/index} (which would otherwise trigger repository-change events
  * and feed back into another fingerprint).
  */
 final class BuildFingerprint {
     private static final Logger LOG = Logger.getInstance(BuildFingerprint.class);
-    private static final String PROTOCOL = "fp-v1";
+    /** v2: only compile-relevant paths are hashed (see {@link #isFingerprinted}). */
+    private static final String PROTOCOL = "fp-v2";
     private static final int MAX_WORKTREE_OVERRIDES = 5_000;
     private static final long MAX_HASHED_FILE_BYTES = 16L * 1024 * 1024;
     private static final long GIT_TIMEOUT_SECONDS = 30L;
@@ -71,9 +75,29 @@ final class BuildFingerprint {
     /**
      * @param fingerprint content digest of all roots
      * @param branches    branch per root, sorted by root
-     * @param clean       {@code true} when no root has working-tree or unsaved changes
+     * @param clean       {@code true} when no root has compile-relevant working-tree or unsaved changes
+     * @param rootDigests per-root content digest, same order as {@code branches} (diagnostics only)
+     * @param saltHash    hash of the project-model salt (diagnostics only)
      */
-    record Result(@NotNull String fingerprint, @NotNull List<BranchRef> branches, boolean clean) {
+    record Result(@NotNull String fingerprint, @NotNull List<BranchRef> branches, boolean clean,
+                  @NotNull List<String> rootDigests, @NotNull String saltHash) {
+        Result(@NotNull String fingerprint, @NotNull List<BranchRef> branches, boolean clean) {
+            this(fingerprint, branches, clean, List.of(), "");
+        }
+
+        /** One-line summary for idea.log: branch per root, short digests, salt. */
+        @NotNull String describe() {
+            StringBuilder out = new StringBuilder("fp=").append(shortHex(fingerprint))
+                .append(" salt=").append(shortHex(saltHash));
+            for (int i = 0; i < branches.size(); i++) {
+                BranchRef ref = branches.get(i);
+                out.append(" [").append(ref.root()).append(" @ ").append(ref.branch());
+                if (i < rootDigests.size()) out.append(" ").append(shortHex(rootDigests.get(i)));
+                out.append(']');
+            }
+            return out.append(clean ? " clean" : " dirty").toString();
+        }
+
         @NotNull String branchKey() {
             return encodeBranchKey(branches);
         }
@@ -105,8 +129,10 @@ final class BuildFingerprint {
         Map<String, String> unsaved = unsavedDocumentHashes();
         MessageDigest total = sha256();
         total.update((PROTOCOL + "\n").getBytes(StandardCharsets.UTF_8));
-        total.update(configurationSalt(project).getBytes(StandardCharsets.UTF_8));
+        String salt = configurationSalt(project);
+        total.update(salt.getBytes(StandardCharsets.UTF_8));
         List<BranchRef> branches = new ArrayList<>(repositories.size());
+        List<String> rootDigests = new ArrayList<>(repositories.size());
         boolean clean = true;
         for (GitRepository repository : repositories) {
             String root = repository.getRoot().getPath();
@@ -120,9 +146,11 @@ final class BuildFingerprint {
             RootDigest digest = digestRoot(root, unsaved);
             if (digest == null) return null;
             clean &= digest.clean();
+            rootDigests.add(digest.hex());
             total.update(("root=" + root + "\n" + digest.hex() + "\n").getBytes(StandardCharsets.UTF_8));
         }
-        return new Result(HexFormat.of().formatHex(total.digest()), List.copyOf(branches), clean);
+        return new Result(HexFormat.of().formatHex(total.digest()), List.copyOf(branches), clean,
+            List.copyOf(rootDigests), salt.trim());
     }
 
     record RootDigest(@NotNull String hex, boolean clean) {
@@ -134,18 +162,21 @@ final class BuildFingerprint {
             "--ignore-submodules=none");
         if (status == null) return null;
         List<StatusEntry> entries = parsePorcelainZ(status);
-        if (entries == null || entries.size() > MAX_WORKTREE_OVERRIDES) return null;
+        if (entries == null) return null;
 
-        // Paths whose working-tree content differs from the index (or that are untracked).
+        // Compile-relevant paths whose working-tree content differs from the index (or that are untracked).
         TreeMap<String, String> overrides = new TreeMap<>();
         for (StatusEntry entry : entries) {
             if (entry.isConflict()) return null;
             if (!entry.worktreeDiffers()) continue;
+            if (!isFingerprinted(entry.path(), entry.isUntracked())) continue;
+            if (overrides.size() >= MAX_WORKTREE_OVERRIDES) return null;
             overrides.put(entry.path(), blobIdOf(Path.of(root, entry.path())));
         }
         String prefix = root.endsWith("/") ? root : root + "/";
         for (Map.Entry<String, String> doc : unsaved.entrySet()) {
-            if (doc.getKey().startsWith(prefix)) {
+            if (doc.getKey().startsWith(prefix)
+                    && isFingerprinted(doc.getKey().substring(prefix.length()), false)) {
                 overrides.put(doc.getKey().substring(prefix.length()), doc.getValue());
             }
         }
@@ -157,6 +188,7 @@ final class BuildFingerprint {
             int tab = line.indexOf('\t');
             if (tab < 0) return;
             String path = line.substring(tab + 1);
+            if (!isFingerprinted(path, false)) return;
             String[] meta = line.substring(0, tab).split(" ");
             if (meta.length < 3) return;
             String override = pending.remove(path);
@@ -172,6 +204,22 @@ final class BuildFingerprint {
                 .getBytes(StandardCharsets.UTF_8));
         }
         return new RootDigest(HexFormat.of().formatHex(digest.digest()), overrides.isEmpty());
+    }
+
+    /**
+     * Whether a root-relative path takes part in the fingerprint: sources and build files only
+     * ({@link PushValidationPaths#isRelevantPath}). Untracked files must also pass
+     * {@link SmartBuildService#isCompileRelevant}, which drops build output directories; tracked
+     * files are never dropped by directory, since a real source may live in a package named
+     * {@code build} or {@code out}.
+     */
+    static boolean isFingerprinted(@NotNull String relativePath, boolean untracked) {
+        if (!PushValidationPaths.isRelevantPath(relativePath)) return false;
+        return !untracked || SmartBuildService.isCompileRelevant("/" + relativePath);
+    }
+
+    static @NotNull String shortHex(@NotNull String hex) {
+        return hex.length() <= 12 ? hex : hex.substring(0, 12);
     }
 
     /** One {@code git status --porcelain=v1 -z} record. */

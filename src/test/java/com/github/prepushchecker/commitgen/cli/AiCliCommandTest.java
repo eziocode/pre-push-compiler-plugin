@@ -157,6 +157,25 @@ public class AiCliCommandTest extends TestCase {
         assertTrue(cmd.contains("--strict-mcp-config"));
     }
 
+    public void testClaudePooledReadsStreamJsonFromStdin() {
+        CliCapabilities caps = CliCapabilities.of("--tools", "--strict-mcp-config", "--no-session-persistence",
+            "--disable-slash-commands", "--setting-sources", "--system-prompt", "--include-partial-messages",
+            "--verbose", "--effort", "--input-format");
+        List<String> cmd = AiCliCommand.claudePooled("/bin/claude", "haiku", null, "low", caps, false);
+        assertEquals(List.of("/bin/claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json",
+            "--verbose", "--include-partial-messages", "--model", "haiku"), cmd.subList(0, 10));
+        assertTrue(cmd.containsAll(List.of("--tools", "", "--strict-mcp-config", "--effort", "low")));
+        assertTrue(WarmClaudePool.supported(caps));
+        assertFalse(WarmClaudePool.supported(CLAUDE_ALL)); // no --input-format: cold path
+    }
+
+    public void testCompletionsAlwaysRunAtLowEffort() {
+        AiRequest completion = AiRequest.completion("s", "u", null, AiRequest.COMPLETION_FAST_TIMEOUT);
+        assertEquals("low", AiCliCommand.effortFor(completion, "high"));
+        assertEquals("high", AiCliCommand.effortFor(AiRequest.commitMessage("s", "u"), "high"));
+        assertNull(AiCliCommand.effortFor(AiRequest.review("s", "u"), "high"));
+    }
+
     public void testClaudeStreamsOnlyWhenSupported() {
         List<String> cmd = AiCliCommand.claude("/bin/claude", null, null, false, null, CLAUDE_ALL, true, false);
         assertEquals(List.of("/bin/claude", "-p", "--output-format", "stream-json", "--verbose",

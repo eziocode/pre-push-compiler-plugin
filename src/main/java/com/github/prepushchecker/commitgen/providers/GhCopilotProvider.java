@@ -64,9 +64,7 @@ public final class GhCopilotProvider implements CommitMessageProvider {
                     + "Then ensure you have an active GitHub Copilot subscription.");
         }
 
-        HttpClient client = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(30))
-            .build();
+        HttpClient client = SharedHttp.client(Duration.ofSeconds(30));
         // Reviews must give the same findings on every run: temperature 0. A model that rejects
         // the parameter (400) is asked again without it.
         boolean temperature = request.kind() == AiRequest.Kind.REVIEW;

@@ -40,9 +40,7 @@ public final class OllamaProvider implements CommitMessageProvider {
             + "{\"role\":\"user\",\"content\":" + JsonUtil.quoted(userPrompt) + "}"
             + "]}";
 
-        HttpClient client = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(15))
-            .build();
+        HttpClient client = SharedHttp.client(Duration.ofSeconds(15));
         HttpRequest httpRequest = HttpRequest.newBuilder()
             .uri(URI.create(url))
             .header("Content-Type", "application/json")

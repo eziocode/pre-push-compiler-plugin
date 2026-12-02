@@ -36,9 +36,7 @@ public final class OpenAiProvider implements CommitMessageProvider {
         // Reviews must give the same findings on every run: temperature 0. Reasoning models
         // reject the parameter (400); they are then asked again without it.
         boolean temperature = request.kind() == AiRequest.Kind.REVIEW;
-        HttpClient client = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(30))
-            .build();
+        HttpClient client = SharedHttp.client(Duration.ofSeconds(30));
         HttpResponse<String> response = send(client, apiKey, request, model, systemPrompt, userPrompt, temperature);
         if (temperature && rejectsTemperature(response)) {
             response = send(client, apiKey, request, model, systemPrompt, userPrompt, false);

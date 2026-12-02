@@ -6,6 +6,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ---
 
+## [3.4.1] - 2026-12-02
+
+### Changed
+
+- Claude CLI answers from a process started before you need it, and the answer is used as soon as it is complete instead of after Claude's post-answer step. A one-line inline suggestion now takes about 0.6 s instead of 4-7 s. Commit messages, review and fix use the same path.
+- Codex CLI runs as one long-lived `codex app-server` instead of a new `codex exec` per request. It uses a short base prompt, no MCP servers or plugins, and the tool features turned off. A warm suggestion takes about 2.5-3 s instead of 7-9 s; the rest is Codex's own service time. Setting extra args for Codex keeps the old `codex exec` path.
+- New Codex option, on by default: **Use Codex Fast tier for suggestions and commit messages**. It answers faster but uses more of your ChatGPT plan's Codex usage.
+- Inline suggestions with Claude or Codex CLI start that CLI in the background while you type. They run at low reasoning effort and time out after 20 s instead of 60 s.
+- HTTP providers keep their connection open between requests. Saved API keys are read from the keychain at most every 5 minutes.
+- Pushes reuse a clean build snapshot up to 7 days old, up from 24 hours.
+
+### Fixed
+
+- Switching back to an unchanged branch could rebuild instead of reusing that branch's snapshot:
+  - A finished build was not saved when a fetch or index refresh happened while it ran.
+  - The lookup could run during a Gradle/Maven sync or indexing and miss.
+  - Changing a non-source file (log, notes) changed the fingerprint.
+  - A snapshot found during a file refresh right after checkout was thrown away.
+- The plugin now waits for the project model to settle and looks up the snapshot again.
+- Every lookup is logged in `idea.log`, with the reason for each miss.
+- Not covered: IntelliJ's own incremental compile output is not kept per branch, so the IDE may still recompile after a checkout.
+
 ## [3.3.0] - 2026-11-20
 
 ### Added

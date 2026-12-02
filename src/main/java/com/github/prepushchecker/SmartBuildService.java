@@ -17,12 +17,15 @@ import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.editor.EditorFactory;
 import com.intellij.openapi.editor.event.DocumentEvent;
 import com.intellij.openapi.editor.event.DocumentListener;
+import com.intellij.openapi.externalSystem.service.project.manage.ProjectDataImportListener;
 import com.intellij.openapi.fileEditor.FileDocumentManager;
 import com.intellij.openapi.module.ModuleManager;
 import com.intellij.openapi.progress.ProgressIndicator;
 import com.intellij.openapi.progress.Task;
 import com.intellij.openapi.project.DumbService;
 import com.intellij.openapi.project.Project;
+import com.intellij.openapi.roots.ModuleRootEvent;
+import com.intellij.openapi.roots.ModuleRootListener;
 import com.intellij.openapi.util.registry.Registry;
 import com.intellij.openapi.vcs.ProjectLevelVcsManager;
 import com.intellij.openapi.vfs.VirtualFile;
@@ -48,10 +51,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -70,12 +75,25 @@ public final class SmartBuildService implements Disposable {
 
     private static final long REPO_CHANGE_DEBOUNCE_MS = 1_500L;
     private static final long POST_BUILD_RECHECK_MS = 2_000L;
+    /** A lookup whose generation moved while git ran is retried after this delay. */
+    private static final long RACED_LOOKUP_RETRY_MS = 300L;
+    /** Re-check interval while the project model is settling (indexing, Gradle/Maven sync). */
+    private static final long MODEL_SETTLE_RECHECK_MS = 3_000L;
+    /** An import that never reports its end stops deferring lookups after this long. */
+    private static final long MAX_IMPORT_WAIT_MS = TimeUnit.MINUTES.toMillis(10);
+    private static final long BUILD_START_FINGERPRINT_TIMEOUT_S = 60L;
+    static final int DEFAULT_SNAPSHOT_MAX_AGE_HOURS = 168;
     private static final Set<String> BUSY_GIT_STATES = Set.of(
         "MERGING", "REBASING", "GRAFTING", "REVERTING");
 
     enum Phase { DISABLED, IDLE, UP_TO_DATE, STALE, WAITING, BUILDING }
 
     record Status(@NotNull Phase phase, @NotNull String branch, @NotNull String detail) {
+    }
+
+    /** Fingerprint and edit counter at the moment a build started. */
+    private record BuildStart(@NotNull CompletableFuture<BuildFingerprint.Result> fingerprint,
+                              long documentEdits) {
     }
 
     private final Project project;
@@ -90,7 +108,15 @@ public final class SmartBuildService implements Disposable {
     private volatile long staleSince;
     private volatile long lastActivityAt = System.currentTimeMillis();
     private volatile long lastSmartBuildAt;
-    private volatile long generationAtBuildStart = -1L;
+    /** Captured at {@link BuildManagerListener#buildStarted}; consumed by {@link #onBuildFinished}. */
+    private volatile @Nullable BuildStart buildStart;
+    /** Bumped only by editor document changes in compile-relevant files (not by repository noise). */
+    private final AtomicLong documentEdits = new AtomicLong();
+    private final AtomicInteger importsRunning = new AtomicInteger();
+    private volatile long importStartedAt;
+    private final AtomicBoolean waitingForSmart = new AtomicBoolean();
+    /** Test hook: number of lookups requested (repository changes, model changes, raced hits). */
+    final AtomicInteger lookupRequests = new AtomicInteger();
     private volatile boolean clearErrorsOnMiss;
     private volatile boolean pruneRequested;
     private volatile boolean lookupRequested;
@@ -161,9 +187,33 @@ public final class SmartBuildService implements Disposable {
                 @Override
                 public void buildStarted(@NotNull Project buildProject, @NotNull UUID sessionId,
                                          boolean isAutomake) {
-                    if (buildProject == project) generationAtBuildStart = generation.get();
+                    if (buildProject == project) onBuildStarted();
                 }
             });
+        // The fingerprint includes the project model (configurationSalt). A Gradle/Maven sync or
+        // SDK change after checkout settles it later: look up again then, without building.
+        bus.subscribe(ModuleRootListener.TOPIC, new ModuleRootListener() {
+            @Override
+            public void rootsChanged(@NotNull ModuleRootEvent event) {
+                modelChanged();
+            }
+        });
+        bus.subscribe(ProjectDataImportListener.TOPIC, new ProjectDataImportListener() {
+            @Override
+            public void onImportStarted(@Nullable String projectPath) {
+                importStarted();
+            }
+
+            @Override
+            public void onImportFinished(@Nullable String projectPath) {
+                importEnded();
+            }
+
+            @Override
+            public void onImportFailed(@Nullable String projectPath, @NotNull Throwable t) {
+                importEnded();
+            }
+        });
 
         EditorFactory.getInstance().getEventMulticaster().addDocumentListener(new DocumentListener() {
             @Override
@@ -171,6 +221,7 @@ public final class SmartBuildService implements Disposable {
                 VirtualFile file = FileDocumentManager.getInstance().getFile(event.getDocument());
                 if (file != null && isCompileRelevant(file.getPath())
                         && isInThisProject(file.getPath())) {
+                    documentEdits.incrementAndGet();
                     sourcesChanged();
                 }
             }
@@ -227,8 +278,41 @@ public final class SmartBuildService implements Disposable {
             clearErrorsOnMiss = true;
         }
         pruneRequested = true;
+        requestLookup(REPO_CHANGE_DEBOUNCE_MS);
+    }
+
+    /** Module roots or dependencies changed: the last fingerprint may hash a half-updated model. */
+    void modelChanged() {
+        if (!started.get()) return;
+        generation.incrementAndGet();
+        requestLookup(REPO_CHANGE_DEBOUNCE_MS);
+    }
+
+    void importStarted() {
+        importsRunning.incrementAndGet();
+        importStartedAt = System.currentTimeMillis();
+    }
+
+    void importEnded() {
+        importsRunning.updateAndGet(running -> Math.max(0, running - 1));
+        modelChanged();
+    }
+
+    /** A snapshot lookup (git + store, never a build) on the next evaluation. */
+    private void requestLookup(long delayMs) {
+        lookupRequests.incrementAndGet();
         lookupRequested = true;
-        schedule(REPO_CHANGE_DEBOUNCE_MS);
+        schedule(delayMs);
+    }
+
+    /**
+     * Why a lookup must wait for the project model, or {@code null} when it may run now.
+     * The fingerprint hashes module and dependency names; mid-sync they are half-updated.
+     */
+    static @Nullable String lookupBlocker(boolean dumb, int importsRunning, long importStartedAt, long now) {
+        if (dumb) return "waiting for indexing";
+        if (importsRunning > 0 && now - importStartedAt < MAX_IMPORT_WAIT_MS) return "waiting for project sync";
+        return null;
     }
 
     /** Setting toggled in the tool window. */
@@ -299,16 +383,29 @@ public final class SmartBuildService implements Disposable {
 
         // When the fingerprint for this generation already missed, skip git entirely.
         if (fingerprintGeneration != gen) {
+            String blocker = lookupBlocker(DumbService.isDumb(project), importsRunning.get(),
+                importStartedAt, now);
+            if (blocker != null) {
+                deferLookup(blocker);
+                return;
+            }
             BuildFingerprint.Result fp = BuildFingerprint.compute(project);
+            SmartBuildSnapshotStore.Entry hit = fp == null
+                ? null : SmartBuildSnapshotStore.getInstance(project).find(fp.fingerprint(), now);
+            LookupOutcome outcome = classifyLookup(hit != null, gen, generation.get());
+            logLookup("lookup", fp, hit, outcome);
+            if (outcome == LookupOutcome.RACED_HIT) {
+                // Content was refreshed while git ran (typically right after checkout). Keep the
+                // restored errors on screen and look again at once instead of going stale.
+                CompilationErrorService.getInstance(project).setErrors(hit.errorList());
+                requestLookup(RACED_LOOKUP_RETRY_MS);
+                return;
+            }
             fingerprint = fp;
             fingerprintGeneration = gen;
-            if (fp != null) {
-                SmartBuildSnapshotStore.Entry hit =
-                    SmartBuildSnapshotStore.getInstance(project).find(fp.fingerprint(), now);
-                if (hit != null && generation.get() == gen) {
-                    markVerified(gen, fp, hit.errorList(), true);
-                    return;
-                }
+            if (outcome == LookupOutcome.HIT) {
+                markVerified(gen, fp, hit.errorList(), true);
+                return;
             }
             if (clearErrorsOnMiss) {
                 clearErrorsOnMiss = false;
@@ -325,6 +422,37 @@ public final class SmartBuildService implements Disposable {
         if (!planLater(now, branch)) {
             startBuild(branch, SmartBuildPolicy.decide(inputs(now, true)).reason());
         }
+    }
+
+    enum LookupOutcome { HIT, RACED_HIT, MISS }
+
+    static @NotNull LookupOutcome classifyLookup(boolean found, long generationAtStart, long generationNow) {
+        if (!found) return LookupOutcome.MISS;
+        return generationAtStart == generationNow ? LookupOutcome.HIT : LookupOutcome.RACED_HIT;
+    }
+
+    private void deferLookup(@NotNull String reason) {
+        lookupRequested = true; // keep it: the deferred lookup must still run, even while busy
+        publish(new Status(isEnabled() ? Phase.WAITING : Phase.DISABLED, status.branch(), reason));
+        if (DumbService.isDumb(project) && waitingForSmart.compareAndSet(false, true)) {
+            DumbService.getInstance(project).runWhenSmart(() -> {
+                waitingForSmart.set(false);
+                requestLookup(0L);
+            });
+        }
+        schedule(MODEL_SETTLE_RECHECK_MS);
+    }
+
+    private void logLookup(@NotNull String kind, @Nullable BuildFingerprint.Result fp,
+                           @Nullable SmartBuildSnapshotStore.Entry hit, @NotNull LookupOutcome outcome) {
+        if (fp == null) {
+            LOG.info("Smart build snapshot " + kind + ": no fingerprint (no git root, conflict or git failure)");
+            return;
+        }
+        LOG.info("Smart build snapshot " + kind + " " + outcome + " on " + fp.branchLabel() + ": "
+            + fp.describe() + (hit == null ? "" : " (" + hit.source + ", "
+            + (System.currentTimeMillis() - hit.finishedAt) / 1000 + "s old, "
+            + hit.errorCount + " errors)"));
     }
 
     /** {@code true} when no build may start now (status published, timer re-armed). */
@@ -395,11 +523,37 @@ public final class SmartBuildService implements Disposable {
         }, ModalityState.nonModal());
     }
 
+    /** Fingerprints the tree as the build starts (on the pool: git and read actions, never the EDT). */
+    private void onBuildStarted() {
+        long edits = documentEdits.get();
+        CompletableFuture<BuildFingerprint.Result> fp = new CompletableFuture<>();
+        buildStart = new BuildStart(fp, edits);
+        ApplicationManager.getApplication().executeOnPooledThread(() -> {
+            try {
+                fp.complete(project.isDisposed() ? null : BuildFingerprint.compute(project));
+            } catch (Throwable failure) {
+                fp.complete(null);
+                LOG.debug("Could not fingerprint the tree at build start", failure);
+            }
+        });
+    }
+
+    /**
+     * A finished build's verdict belongs to the tree it compiled when the content at the start
+     * and at the end is identical and no editor edit happened in between (an edit reverted
+     * mid-build could have been compiled). Repository noise (fetch, index refresh) does not count.
+     */
+    static boolean shouldRecord(@Nullable String startFingerprint, @Nullable String finishFingerprint,
+                                long editsAtStart, long editsAtFinish) {
+        return startFingerprint != null && startFingerprint.equals(finishFingerprint)
+            && editsAtStart == editsAtFinish;
+    }
+
     private void onBuildFinished(boolean aborted, int errorCount, @Nullable CompileContext context,
                                  boolean automake) {
-        long startGeneration = generationAtBuildStart;
-        generationAtBuildStart = -1L;
-        if (aborted || context == null || startGeneration < 0 || project.isDisposed()) return;
+        BuildStart start = buildStart;
+        buildStart = null;
+        if (aborted || context == null || start == null || project.isDisposed()) return;
         // Completion can arrive on the EDT. Capture callback data here and inspect modules on the pool.
         boolean rebuild = context.isRebuild();
         CompileScope scope = rebuild ? null : context.getCompileScope();
@@ -410,20 +564,46 @@ public final class SmartBuildService implements Disposable {
             : automake ? SmartBuildSnapshotStore.Source.AUTOMAKE : SmartBuildSnapshotStore.Source.IDE_BUILD;
 
         ApplicationManager.getApplication().executeOnPooledThread(() -> {
-            if (project.isDisposed() || generation.get() != startGeneration) return;
+            if (project.isDisposed()) return;
             if (!rebuild && !isProjectWide(scope)) return;
             List<String> errors = errorCount > 0
                 ? CompilationSupport.formatCompilerMessages(project, messages, errorCount)
                 : Collections.emptyList();
+            BuildFingerprint.Result before = awaitStartFingerprint(start);
+            long gen = generation.get();
             BuildFingerprint.Result fp = BuildFingerprint.compute(project);
-            // Sources edited while the build ran: the verdict belongs to no exact state.
-            if (fp == null || generation.get() != startGeneration) return;
+            if (!shouldRecord(before == null ? null : before.fingerprint(),
+                    fp == null ? null : fp.fingerprint(), start.documentEdits(), documentEdits.get())) {
+                // Sources edited while the build ran: the verdict belongs to no exact state.
+                LOG.info("Smart build verdict not recorded: tree changed during the build (start "
+                    + (before == null ? "none" : before.describe()) + ", end "
+                    + (fp == null ? "none" : fp.describe()) + ")");
+                return;
+            }
             SmartBuildSnapshotStore.getInstance(project).record(
                 fp.branchKey(), fp.fingerprint(), errors, source, System.currentTimeMillis());
-            fingerprint = fp;
-            fingerprintGeneration = startGeneration;
-            markVerified(startGeneration, fp, errors, false);
+            LOG.info("Smart build snapshot recorded on " + fp.branchLabel() + " (" + source + ", "
+                + errors.size() + " errors): " + fp.describe());
+            if (generation.get() == gen) {
+                fingerprint = fp;
+                fingerprintGeneration = gen;
+                markVerified(gen, fp, errors, false);
+            } else {
+                // Repository noise moved the counter; the lookup finds the snapshot just recorded.
+                requestLookup(POST_BUILD_RECHECK_MS);
+            }
         });
+    }
+
+    private static @Nullable BuildFingerprint.Result awaitStartFingerprint(@NotNull BuildStart start) {
+        try {
+            return start.fingerprint().get(BUILD_START_FINGERPRINT_TIMEOUT_S, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private boolean isProjectWide(@Nullable CompileScope scope) {
@@ -459,9 +639,10 @@ public final class SmartBuildService implements Disposable {
         long now = System.currentTimeMillis();
         SmartBuildSnapshotStore.Entry entry =
             SmartBuildSnapshotStore.getInstance(project).find(fp.fingerprint(), now);
+        logLookup("push lookup", fp, entry, entry == null ? LookupOutcome.MISS : LookupOutcome.HIT);
         if (entry == null) return null;
-        long maxAge = TimeUnit.HOURS.toMillis(
-            Registry.intValue("prepushchecker.smartBuild.snapshotMaxAgeHours", 24));
+        long maxAge = TimeUnit.HOURS.toMillis(Registry.intValue(
+            "prepushchecker.smartBuild.snapshotMaxAgeHours", DEFAULT_SNAPSHOT_MAX_AGE_HOURS));
         if (now - entry.finishedAt > maxAge) return null;
         if (!entry.isClean()) {
             if (!entry.completeDiagnostics || entry.errorCount != entry.errorList().size()) return null;

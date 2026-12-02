@@ -108,6 +108,7 @@ public final class InlineSuggestService implements Disposable {
         InlineSuggestSettings.State s = settings();
         if (!s.enabled) return;
         Editor host = host(editor);
+        prewarmCli(s);
         if (InlineGhostText.isShowing(host)) return;          // typed through the suggestion
         Target target = target(host, s);
         if (target == null) return;
@@ -145,6 +146,35 @@ public final class InlineSuggestService implements Disposable {
         int start = r.offset - r.prefixTail.length();
         if (start < 0 || caret < r.offset || r.offset > document.getTextLength()) return false;
         return r.prefixTail.contentEquals(document.getCharsSequence().subSequence(start, r.offset));
+    }
+
+    private static final long PREWARM_INTERVAL_MS = 60_000L;
+    private volatile long lastPrewarmAt;
+
+    /**
+     * EDT, cheap. While the user types with a Claude or Codex CLI provider, keeps a CLI process ready
+     * (a pre-started {@code claude}, or the {@code codex app-server}) so the next suggestion skips the
+     * CLI's startup. At most once a minute; the work runs on a pooled thread.
+     */
+    private void prewarmCli(InlineSuggestSettings.State s) {
+        if (paused || providerFactory != null) return;
+        CommitMessageProvider.Id id = InlineSuggestSettings.providerOf(s);
+        if (id != CommitMessageProvider.Id.CLAUDE_CLI && id != CommitMessageProvider.Id.CODEX_CLI) return;
+        long now = System.currentTimeMillis();
+        if (now - lastPrewarmAt < PREWARM_INTERVAL_MS) return;
+        lastPrewarmAt = now;
+        String model = s.model == null || s.model.isBlank() ? null : s.model.trim();
+        ApplicationManager.getApplication().executeOnPooledThread(() -> {
+            try {
+                if (id == CommitMessageProvider.Id.CLAUDE_CLI) {
+                    com.github.prepushchecker.commitgen.providers.ClaudeCliProvider.prewarmCompletion(model);
+                } else {
+                    com.github.prepushchecker.commitgen.providers.CodexCliProvider.prewarm();
+                }
+            } catch (Exception e) {
+                LOG.debug("AI CLI prewarm failed", e);
+            }
+        });
     }
 
     /** EDT. Manual request: ignores trigger mode, pause and debounce. */
@@ -330,12 +360,23 @@ public final class InlineSuggestService implements Disposable {
         InlinePromptBuilder.Prompt prompt = InlinePromptBuilder.build(ctx, s);
         CommitMessageProvider.Id id = InlineSuggestSettings.providerOf(s);
         String model = s.model == null || s.model.isBlank() ? null : s.model.trim();
-        AiRequest request = AiRequest.completion(prompt.system(), prompt.user(), model,
-            InlineSuggestSettings.isFast(id) ? AiRequest.COMPLETION_FAST_TIMEOUT : AiRequest.COMPLETION_SLOW_TIMEOUT);
+        AiRequest request = AiRequest.completion(prompt.system(), prompt.user(), model, completionTimeout(id));
         Function<CommitMessageProvider.Id, CommitMessageProvider> factory = providerFactory;
         CommitMessageProvider provider = factory != null ? factory.apply(id) : CommitMessageGeneratorService.providerFor(id);
         String raw = provider.generate(request);
         return InlineSuggestionCleaner.clean(raw, ctx.prefix(), ctx.suffix(), s.multiLine, s.maxLines);
+    }
+
+    /**
+     * HTTP providers 15 s; Claude and Codex CLIs 20 s (they now answer from a ready process in
+     * 1-3 s, so a minute-long wait only delays the next suggestion); other CLIs 60 s.
+     */
+    static @NotNull java.time.Duration completionTimeout(@NotNull CommitMessageProvider.Id id) {
+        if (InlineSuggestSettings.isFast(id)) return AiRequest.COMPLETION_FAST_TIMEOUT;
+        if (id == CommitMessageProvider.Id.CLAUDE_CLI || id == CommitMessageProvider.Id.CODEX_CLI) {
+            return AiRequest.COMPLETION_WARM_CLI_TIMEOUT;
+        }
+        return AiRequest.COMPLETION_SLOW_TIMEOUT;
     }
 
     private void post(Request r, @Nullable String result, @Nullable Throwable error) {

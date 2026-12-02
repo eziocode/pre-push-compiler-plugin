@@ -48,9 +48,7 @@ public final class GeminiProvider implements CommitMessageProvider {
             + (request.kind() == AiRequest.Kind.REVIEW ? ",\"generationConfig\":{\"temperature\":0}" : "")
             + "}";
 
-        HttpClient client = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(30))
-            .build();
+        HttpClient client = SharedHttp.client(Duration.ofSeconds(30));
         HttpRequest httpRequest = HttpRequest.newBuilder()
             .uri(URI.create(url))
             .header("Content-Type", "application/json")

@@ -93,6 +93,50 @@ public class BuildFingerprintTest extends BasePlatformTestCase {
         assertFalse(clean.equals(unsaved.hex()));
     }
 
+    public void testNonSourceChangesKeepFingerprint() throws Exception {
+        write("notes.txt", "v1");
+        git("add", "notes.txt");
+        git("commit", "-q", "-m", "notes");
+        BuildFingerprint.RootDigest base = digest();
+        assertTrue(base.clean());
+
+        write("notes.txt", "v2");                // tracked non-source edit
+        write("app.log", "started");             // untracked non-source file
+        write("build/generated/G.java", "class G {}"); // untracked build output
+        BuildFingerprint.RootDigest noisy = digest();
+        assertEquals(base.hex(), noisy.hex());
+        assertTrue("non-source changes must not make the tree dirty", noisy.clean());
+
+        String root = repo.toRealPath().toString();
+        BuildFingerprint.RootDigest unsavedNote = BuildFingerprint.digestRoot(root,
+            Map.of(root + "/notes.txt", BuildFingerprint.gitBlobId("v3".getBytes(StandardCharsets.UTF_8))));
+        assertNotNull(unsavedNote);
+        assertEquals(base.hex(), unsavedNote.hex());
+
+        write("src/A.java", "class A { int changed; }");
+        assertFalse(base.hex().equals(digest().hex()));
+        write("src/A.java", "class A {}");
+        write("pom.xml", "<project/>");          // untracked build file counts
+        assertFalse(base.hex().equals(digest().hex()));
+    }
+
+    public void testTrackedSourceInBuildNamedPackageCounts() throws Exception {
+        write("src/com/x/build/B.java", "class B {}");
+        git("add", ".");
+        git("commit", "-q", "-m", "b");
+        String base = digest().hex();
+        write("src/com/x/build/B.java", "class B { int y; }");
+        assertFalse(base.equals(digest().hex()));
+    }
+
+    public void testIsFingerprinted() {
+        assertTrue(BuildFingerprint.isFingerprinted("src/A.java", false));
+        assertTrue(BuildFingerprint.isFingerprinted("build.gradle.kts", true));
+        assertFalse(BuildFingerprint.isFingerprinted("README.md", false));
+        assertFalse(BuildFingerprint.isFingerprinted("out/production/A.java", true));
+        assertTrue(BuildFingerprint.isFingerprinted("out/production/A.java", false));
+    }
+
     public void testBranchKeyRoundTrip() {
         List<BuildFingerprint.BranchRef> refs = List.of(
             new BuildFingerprint.BranchRef("/a", "main"),
