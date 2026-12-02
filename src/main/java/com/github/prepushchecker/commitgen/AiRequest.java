@@ -30,6 +30,8 @@ public record AiRequest(@NotNull String system,
 
     public static final Duration COMPLETION_FAST_TIMEOUT = Duration.ofSeconds(15);
     public static final Duration COMPLETION_SLOW_TIMEOUT = Duration.ofSeconds(60);
+    /** Claude / Codex CLI completions, served by a pre-started process. */
+    public static final Duration COMPLETION_WARM_CLI_TIMEOUT = Duration.ofSeconds(20);
 
     public static @NotNull AiRequest commitMessage(@NotNull String system, @NotNull String user) {
         return new AiRequest(system, user, Kind.COMMIT_MESSAGE, 300, Duration.ofSeconds(120), null);

@@ -46,6 +46,7 @@ public final class AiCliDetector {
         CliPathResolver.clearResolveCache();
         CliPathResolver.clearShellPathCache();
         CliCapabilities.clearCache();
+        CodexAppServer.clearCache();
         return scanAll(settings);
     }
 

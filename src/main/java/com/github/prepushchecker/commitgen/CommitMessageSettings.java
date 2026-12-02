@@ -94,6 +94,7 @@ public final class CommitMessageSettings implements PersistentStateComponent<Com
         public String claudeExtraArgs = ""; // extra args appended to `claude -p`
         public String claudeEffort = "low"; // --effort for commit messages; blank = CLI default
         public String codexEffort = "low";  // model_reasoning_effort for commit messages; blank = CLI default
+        public boolean codexFastTier = true; // Codex "Fast" service tier for completions and commit messages
 
         // Other local CLI (gemini, cursor-agent, a user-added CLI, …): the active one.
         // Every custom CLI's own values are kept in customClis, so switching never wipes them.
@@ -327,6 +328,7 @@ public final class CommitMessageSettings implements PersistentStateComponent<Com
     }
 
     public void saveApiKey(@NotNull CommitMessageProvider.Id provider, @Nullable String key) {
+        SecretCache.invalidate(secretKey(provider));
         PasswordSafe.getInstance().set(
             credAttrs(provider),
             key == null || key.isBlank()
@@ -337,7 +339,13 @@ public final class CommitMessageSettings implements PersistentStateComponent<Com
 
     @Nullable
     public String loadApiKey(@NotNull CommitMessageProvider.Id provider) {
-        Credentials c = PasswordSafe.getInstance().get(credAttrs(provider));
-        return c == null ? null : c.getPasswordAsString();
+        return SecretCache.get(secretKey(provider), () -> {
+            Credentials c = PasswordSafe.getInstance().get(credAttrs(provider));
+            return c == null ? null : c.getPasswordAsString();
+        });
+    }
+
+    private static @NotNull String secretKey(@NotNull CommitMessageProvider.Id provider) {
+        return "commitgen." + provider.name();
     }
 }

@@ -520,7 +520,7 @@
                      defaultValue="5"
                      description="Smart build: minimum minutes between two background builds."/>
         <registryKey key="prepushchecker.smartBuild.snapshotMaxAgeHours"
-                     defaultValue="24"
+                     defaultValue="168"
                      description="Pushes reuse a clean build snapshot of identical sources only if it is younger than this."/>
         <notificationGroup id="Pre-Push Compilation Checker"
                            displayType="BALLOON"

@@ -8,6 +8,7 @@ import com.github.prepushchecker.commitgen.CommitMessageSettings;
 import com.github.prepushchecker.commitgen.cli.AiCliCommand;
 import com.github.prepushchecker.commitgen.cli.AiCliRunner;
 import com.github.prepushchecker.commitgen.cli.CliCapabilities;
+import com.github.prepushchecker.commitgen.cli.CodexAppServer;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -19,7 +20,9 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Delegates to the local <b>Codex CLI</b> ({@code codex exec}).
+ * Delegates to the local <b>Codex CLI</b>: a persistent {@code codex app-server}
+ * ({@link CodexAppServer}) when the installed version has one and no extra args are set,
+ * otherwise {@code codex exec} per request as below.
  *
  * <ol>
  *   <li>Resolves the {@code codex} binary via {@link CliPathResolver}.</li>
@@ -75,12 +78,22 @@ public final class CodexCliProvider implements CommitMessageProvider {
                     + "\n\nOr set its path in " + CommitMessageSettings.SETTINGS_PATH + ".");
         }
 
-        Map<String, String> env = new HashMap<>();
-        String manualKey = ChatGPTOAuthFlow.loadManualKey();
-        if (manualKey == null || manualKey.isBlank()) manualKey = cfg.loadApiKey(Id.CODEX_CLI);
-        if (manualKey != null && !manualKey.isBlank()) {
-            env.put("OPENAI_API_KEY", manualKey);
-            env.put("CODEX_API_KEY", manualKey);
+        Map<String, String> env = env(cfg);
+
+        if (extraArgs == null || extraArgs.isBlank()) {
+            // Persistent app-server: no process start or session setup per request (extra args only
+            // apply to `codex exec`, so a user who set them keeps the exec path).
+            String effectiveEffort = request.lowLatency() ? AiCliCommand.COMPLETION_EFFORT : effort;
+            String tier = fastTier(request, cfg.settings()) ? FAST_TIER : null;
+            String out;
+            try {
+                out = CodexAppServer.run(label, path, env,
+                    AiCliCommand.combinePrompt(request.system(), request.user(), request),
+                    model, effectiveEffort, tier, request.timeout(), AUTH_HINT, request.onPartial());
+            } catch (RuntimeException e) {
+                throw modelHint(label, model, e);
+            }
+            if (out != null) return AiCliRunner.finish(label, out, AUTH_HINT, request);
         }
 
         Path workDir = AiCliRunner.createWorkDir();
@@ -95,19 +108,53 @@ public final class CodexCliProvider implements CommitMessageProvider {
                     AiCliCommand.combinePrompt(request.system(), request.user(), request),
                     workDir, env, request.timeout(), AUTH_HINT);
             } catch (RuntimeException e) {
-                String msg = String.valueOf(e.getMessage());
-                if (model != null && !model.isBlank() && msg.contains("model") && msg.contains("not supported")) {
-                    throw new IllegalStateException(label + ": the model '" + model.trim() + "' is not available "
-                        + "for this Codex login.\nClear the Model field (codex then uses its default) or pick "
-                        + "another model in " + CommitMessageSettings.SETTINGS_PATH + ".", e);
-                }
-                throw e;
+                throw modelHint(label, model, e);
             }
             String result = lastMessageOrStdout(lastMessage, stdout);
             return AiCliRunner.finish(label, result, AUTH_HINT, request);
         } finally {
             AiCliRunner.deleteQuietly(workDir);
         }
+    }
+
+    /** Codex's "Fast" service tier id, as listed by {@code codex debug models}. */
+    static final String FAST_TIER = "priority";
+
+    /** Fast tier for the short, interactive requests only (it uses more of the plan's usage). */
+    static boolean fastTier(@NotNull AiRequest request, @NotNull CommitMessageSettings.State s) {
+        return s.codexFastTier
+            && (request.kind() == AiRequest.Kind.COMPLETION || request.kind() == AiRequest.Kind.COMMIT_MESSAGE);
+    }
+
+    private static @NotNull RuntimeException modelHint(@NotNull String label, @Nullable String model,
+                                                       @NotNull RuntimeException e) {
+        String msg = String.valueOf(e.getMessage());
+        if (model != null && !model.isBlank() && msg.contains("model") && msg.contains("not supported")) {
+            return new IllegalStateException(label + ": the model '" + model.trim() + "' is not available "
+                + "for this Codex login.\nClear the Model field (codex then uses its default) or pick "
+                + "another model in " + CommitMessageSettings.SETTINGS_PATH + ".", e);
+        }
+        return e;
+    }
+
+    private static @NotNull Map<String, String> env(@NotNull CommitMessageSettings cfg) {
+        Map<String, String> env = new HashMap<>();
+        String manualKey = ChatGPTOAuthFlow.loadManualKey();
+        if (manualKey == null || manualKey.isBlank()) manualKey = cfg.loadApiKey(Id.CODEX_CLI);
+        if (manualKey != null && !manualKey.isBlank()) {
+            env.put("OPENAI_API_KEY", manualKey);
+            env.put("CODEX_API_KEY", manualKey);
+        }
+        return env;
+    }
+
+    /** Starts the app-server in the background so the first suggestion does not pay its start. */
+    public static void prewarm() {
+        CommitMessageSettings cfg = CommitMessageSettings.getInstance();
+        CommitMessageSettings.State s = cfg.settings();
+        if (s.codexExtraArgs != null && !s.codexExtraArgs.isBlank()) return;
+        String path = CliPathResolver.resolveOrNull(s.codexCliPath, CLI_NAME);
+        if (path != null) CodexAppServer.prewarm(path, env(cfg), s.codexFastTier ? FAST_TIER : null);
     }
 
     @Override

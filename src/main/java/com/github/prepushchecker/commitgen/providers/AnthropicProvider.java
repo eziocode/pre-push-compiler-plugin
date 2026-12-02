@@ -37,9 +37,7 @@ public final class AnthropicProvider implements CommitMessageProvider {
         // Reviews must give the same findings on every run: temperature 0. A model that rejects
         // the parameter (400) is asked again without it.
         boolean temperature = request.kind() == AiRequest.Kind.REVIEW;
-        HttpClient client = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(30))
-            .build();
+        HttpClient client = SharedHttp.client(Duration.ofSeconds(30));
         HttpResponse<String> response = send(client, apiKey, request, model, systemPrompt, userPrompt, temperature);
         if (temperature && response.statusCode() == 400 && response.body() != null
             && response.body().contains("temperature")) {

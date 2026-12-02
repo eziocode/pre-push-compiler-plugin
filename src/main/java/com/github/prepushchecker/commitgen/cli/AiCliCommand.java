@@ -85,6 +85,19 @@ public final class AiCliCommand {
         return cmd;
     }
 
+    /**
+     * Argv for a {@link WarmClaudePool} process: the lean {@link #claude} command with
+     * {@code --input-format stream-json} and streamed JSON output, so the prompt is sent as a JSON
+     * message after the process has started.
+     */
+    public static @NotNull List<String> claudePooled(@NotNull String path, @Nullable String model,
+                                                     @Nullable String extraArgs, @Nullable String effort,
+                                                     @NotNull CliCapabilities caps, boolean withSettings) {
+        List<String> cmd = claude(path, model, extraArgs, true, effort, caps, true, withSettings);
+        cmd.addAll(2, List.of("--input-format", "stream-json"));
+        return cmd;
+    }
+
     /** {@code true} when the CLI can print partial answers as JSON events. */
     public static boolean canStreamClaude(@NotNull CliCapabilities caps) {
         return caps.supports("--include-partial-messages") && caps.supports("--verbose");
@@ -145,12 +158,20 @@ public final class AiCliCommand {
     }
 
     /**
-     * The configured reasoning effort applies to commit messages only; review and fix keep the CLI's
-     * own default (they need the depth) and inline completions are forced low elsewhere.
+     * The configured reasoning effort applies to commit messages; inline completions always run at
+     * {@code low} (fastest level every current CLI accepts); review and fix keep the CLI's own
+     * default (they need the depth).
      */
     public static @Nullable String effortFor(@NotNull AiRequest request, @Nullable String configured) {
-        return request.kind() == AiRequest.Kind.COMMIT_MESSAGE ? configured : null;
+        return switch (request.kind()) {
+            case COMMIT_MESSAGE -> configured;
+            case COMPLETION -> COMPLETION_EFFORT;
+            default -> null;
+        };
     }
+
+    /** Reasoning effort for inline completions. */
+    public static final String COMPLETION_EFFORT = "low";
 
     /** Flags added for inline completions when the CLI was not probed: no tools, no MCP servers, no saved session. */
     static final List<String> CLAUDE_LOW_LATENCY =

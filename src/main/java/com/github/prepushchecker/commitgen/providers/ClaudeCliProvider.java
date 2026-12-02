@@ -8,6 +8,7 @@ import com.github.prepushchecker.commitgen.cli.AiCliCommand;
 import com.github.prepushchecker.commitgen.cli.AiCliRunner;
 import com.github.prepushchecker.commitgen.cli.CliCapabilities;
 import com.github.prepushchecker.commitgen.cli.ClaudeStreamJson;
+import com.github.prepushchecker.commitgen.cli.WarmClaudePool;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -45,6 +46,34 @@ public final class ClaudeCliProvider implements CommitMessageProvider {
             AiCliCommand.effortFor(request, s.claudeEffort));
     }
 
+    /**
+     * Starts the process an inline completion with {@code inlineModel} would use, so the first
+     * suggestion of a session is answered by a ready process. Blocking (probes the CLI once): call
+     * off the EDT. Builds the exact argv and environment {@link #generate} would, or the spare
+     * would never be taken.
+     */
+    public static void prewarmCompletion(@Nullable String inlineModel) {
+        CommitMessageSettings cfg = CommitMessageSettings.getInstance();
+        CommitMessageSettings.State s = cfg.settings();
+        String path = CliPathResolver.resolveOrNull(s.claudeCliPath, CLI_NAME);
+        if (path == null) return;
+        CliCapabilities caps = CliCapabilities.probe(path);
+        if (!caps.known() || !WarmClaudePool.supported(caps)) return;
+        AiRequest probe = AiRequest.completion("", "", inlineModel, AiRequest.COMPLETION_SLOW_TIMEOUT);
+        String model = AiCliCommand.claudeModelFor(probe, probe.modelOr(s.claudeModel));
+        WarmClaudePool.prewarm(
+            AiCliCommand.claudePooled(path, model, s.claudeExtraArgs, AiCliCommand.effortFor(probe, s.claudeEffort),
+                caps, NEEDS_USER_SETTINGS.contains(path)),
+            env(cfg));
+    }
+
+    private static @NotNull Map<String, String> env(@NotNull CommitMessageSettings cfg) {
+        Map<String, String> env = new HashMap<>();
+        String fallbackKey = cfg.loadApiKey(Id.CLAUDE_CLI);
+        if (fallbackKey != null && !fallbackKey.isBlank()) env.put("ANTHROPIC_API_KEY", fallbackKey);
+        return env;
+    }
+
     static @NotNull String run(@NotNull String label, @NotNull AiRequest request,
                                @Nullable String configuredPath, @Nullable String model,
                                @Nullable String extraArgs) throws Exception {
@@ -65,9 +94,7 @@ public final class ClaudeCliProvider implements CommitMessageProvider {
         }
         CliCapabilities caps = CliCapabilities.probe(path);
 
-        Map<String, String> env = new HashMap<>();
-        String fallbackKey = cfg.loadApiKey(Id.CLAUDE_CLI);
-        if (fallbackKey != null && !fallbackKey.isBlank()) env.put("ANTHROPIC_API_KEY", fallbackKey);
+        Map<String, String> env = env(cfg);
 
         // No model chosen: haiku writes commit messages and completions in a fraction of the default's time.
         String effectiveModel = AiCliCommand.claudeModelFor(request, model);
@@ -112,6 +139,12 @@ public final class ClaudeCliProvider implements CommitMessageProvider {
                                            boolean stream, boolean withSettings,
                                            @NotNull Map<String, String> env, @NotNull String prompt,
                                            @Nullable java.util.function.Consumer<String> partial) throws Exception {
+        if (caps.known() && WarmClaudePool.supported(caps)) {
+            // Pre-started stream-json process: no startup in the request, answer taken at message_stop.
+            List<String> pooled = AiCliCommand.claudePooled(path, model, extraArgs, effort, caps, withSettings);
+            String out = WarmClaudePool.run(label, pooled, env, prompt, request.timeout(), AUTH_HINT, partial);
+            return AiCliRunner.finish(label, out, AUTH_HINT, request);
+        }
         List<String> cmd = AiCliCommand.claude(path, model, extraArgs, request.lowLatency(), effort,
             caps, stream, withSettings);
         java.util.function.Consumer<String> onLine = null;

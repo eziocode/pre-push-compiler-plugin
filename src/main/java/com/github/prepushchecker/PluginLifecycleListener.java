@@ -72,10 +72,26 @@ public final class PluginLifecycleListener implements DynamicPluginListener, App
 
     @Override
     public void beforePluginUnload(@NotNull IdeaPluginDescriptor descriptor, boolean isUpdate) {
-        if (isUpdate) return;
         if (!isOurPlugin(descriptor)) return;
+        stopAiProcesses(); // the classes holding them are about to be unloaded, update or not
+        if (isUpdate) return;
 
         cleanRepositories();
+    }
+
+    @Override
+    public void appWillBeClosed(boolean isRestart) {
+        stopAiProcesses();
+    }
+
+    /** Kills pre-started AI CLI processes (warm claude spares, codex app-servers). */
+    private static void stopAiProcesses() {
+        try {
+            com.github.prepushchecker.commitgen.cli.WarmClaudePool.shutdown();
+            com.github.prepushchecker.commitgen.cli.CodexAppServer.shutdown();
+        } catch (RuntimeException failure) {
+            LOG.debug("Could not stop AI CLI processes", failure);
+        }
     }
 
     private static void cleanRepositories() {

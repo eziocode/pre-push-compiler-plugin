@@ -96,6 +96,7 @@ class AiProviderConfigurable : SearchableConfigurable {
         renderer = ProviderUi.effortRenderer()
     }
     private val speedHint = JBLabel()
+    private val fastTierBox = javax.swing.JCheckBox("Use Codex Fast tier for suggestions and commit messages")
     private val extraArgsField = JBTextField()
     private val templateField = JBTextField()
     private val listModelsArgsField = JBTextField()
@@ -123,6 +124,7 @@ class AiProviderConfigurable : SearchableConfigurable {
     private var removeCustomRow: Row? = null
     private var extraArgsRow: Row? = null
     private var effortRow: Row? = null
+    private var fastTierRow: Row? = null
     private var speedHintRow: Row? = null
     private var templateRow: Row? = null
     private var listArgsRow: Row? = null
@@ -244,6 +246,10 @@ class AiProviderConfigurable : SearchableConfigurable {
                 effortRow = row("Reasoning effort:") {
                     cell(effortCombo)
                     comment("Commit messages only. Low is fastest; review and fix keep the CLI default.")
+                }
+                fastTierRow = row("") {
+                    cell(fastTierBox)
+                    comment("Faster answers; uses more of your ChatGPT plan's Codex usage.")
                 }
                 collapsibleGroup("Advanced") { advancedCliRows(this) }
             }
@@ -377,7 +383,7 @@ class AiProviderConfigurable : SearchableConfigurable {
     private fun fingerprint(s: CommitMessageSettings.State): List<Any?> = listOf(
         s.selectedProvider, s.openAiModel, s.anthropicModel, s.geminiModel, s.ollamaModel, s.ollamaBaseUrl,
         s.codexCliPath, s.codexModel, s.codexExtraArgs, s.ghCliPath, s.ghModel, s.llmCliPath, s.llmModel,
-        s.claudeCliPath, s.claudeModel, s.claudeExtraArgs, s.claudeEffort, s.codexEffort, s.customCliBinary, s.customCliPath, s.customCliArgs,
+        s.claudeCliPath, s.claudeModel, s.claudeExtraArgs, s.claudeEffort, s.codexEffort, s.codexFastTier, s.customCliBinary, s.customCliPath, s.customCliArgs,
         s.customCliModel, s.customCliModelsArgs, s.customClis.orEmpty().toList())
 
     private fun stashApi() = stashApiInto(work)
@@ -421,6 +427,7 @@ class AiProviderConfigurable : SearchableConfigurable {
             Id.CODEX_CLI -> {
                 s.codexCliPath = path; s.codexModel = model; s.codexExtraArgs = extraArgsField.text.trim()
                 s.codexEffort = effortCombo.selectedItem as? String ?: ""
+                s.codexFastTier = fastTierBox.isSelected
             }
             Id.CLAUDE_CLI -> {
                 s.claudeCliPath = path; s.claudeModel = model; s.claudeExtraArgs = extraArgsField.text.trim()
@@ -466,6 +473,7 @@ class AiProviderConfigurable : SearchableConfigurable {
                 Id.CLAUDE_CLI -> work.claudeEffort
                 else -> ""
             }.orEmpty()
+            fastTierBox.isSelected = work.codexFastTier
             modelsStatus.text = ""
         } finally {
             loading = wasLoading
@@ -521,6 +529,7 @@ class AiProviderConfigurable : SearchableConfigurable {
             listArgsRow?.visible(custom)
             extraArgsRow?.visible(cliId == Id.CODEX_CLI || cliId == Id.CLAUDE_CLI)
             effortRow?.visible(cliId == Id.CODEX_CLI || cliId == Id.CLAUDE_CLI)
+            fastTierRow?.visible(cliId == Id.CODEX_CLI)
             speedHintRow?.visible(cliId == Id.CODEX_CLI || cliId == Id.CLAUDE_CLI)
             updateSpeedHint()
             cliKeyRow?.visible(cliId == Id.CODEX_CLI || cliId == Id.CLAUDE_CLI)

@@ -137,8 +137,11 @@ public final class ChatGPTOAuthFlow {
 
     /** Clears the manually stored API key from PasswordSafe. */
     public static void signOut() {
+        SecretCache.invalidate(MANUAL_KEY_CACHE);
         PasswordSafe.getInstance().set(
             new CredentialAttributes(CRED_SERVICE, CRED_KEY), null);
+        // A running app-server keeps the old login in memory.
+        com.github.prepushchecker.commitgen.cli.CodexAppServer.stopServers();
 
         // Also attempt `codex logout` non-interactively
         new Thread(() -> {
@@ -167,6 +170,7 @@ public final class ChatGPTOAuthFlow {
 
     /** Stores a manual API key in PasswordSafe. */
     public static void saveManualKey(@NotNull String key) {
+        SecretCache.invalidate(MANUAL_KEY_CACHE);
         PasswordSafe.getInstance().set(
             new CredentialAttributes(CRED_SERVICE, CRED_KEY),
             key.isBlank() ? null : new Credentials(CRED_KEY, key));
@@ -190,10 +194,14 @@ public final class ChatGPTOAuthFlow {
 
     @Nullable
     public static String loadManualKey() {
-        Credentials c = PasswordSafe.getInstance().get(
-            new CredentialAttributes(CRED_SERVICE, CRED_KEY));
-        return c == null ? null : c.getPasswordAsString();
+        return SecretCache.get(MANUAL_KEY_CACHE, () -> {
+            Credentials c = PasswordSafe.getInstance().get(
+                new CredentialAttributes(CRED_SERVICE, CRED_KEY));
+            return c == null ? null : c.getPasswordAsString();
+        });
     }
+
+    private static final String MANUAL_KEY_CACHE = "chatgpt.manual";
 
     /**
      * Launches {@code command} in a new OS terminal window.
