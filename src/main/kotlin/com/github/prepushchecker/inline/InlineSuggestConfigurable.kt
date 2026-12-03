@@ -159,7 +159,12 @@ class InlineSuggestConfigurable : BoundSearchableConfigurable(
             }.enabledIf(enabled.selected)
 
             group("Context") {
-                row { checkBox("Include project classes and open files").bindSelected({ state.useProjectContext }, { state.useProjectContext = it }) }
+                row {
+                    checkBox("Use project context").bindSelected({ state.useProjectContext }, { state.useProjectContext = it })
+                        .comment("Types and methods used at the cursor, matching project classes, similar code from "
+                            + "recently opened files and your recent edits. Read from the IDE's index; only the "
+                            + "most relevant parts are sent, within the budget below.")
+                }
                 row("Budget:") {
                     intTextField(0..20000).columns(7).bindIntText({ state.contextChars }, { state.contextChars = it })
                     label("characters")

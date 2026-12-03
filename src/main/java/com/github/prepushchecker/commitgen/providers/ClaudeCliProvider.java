@@ -53,13 +53,21 @@ public final class ClaudeCliProvider implements CommitMessageProvider {
      * would never be taken.
      */
     public static void prewarmCompletion(@Nullable String inlineModel) {
+        prewarmFor(AiRequest.completion("", "", inlineModel, AiRequest.COMPLETION_SLOW_TIMEOUT));
+    }
+
+    /** As {@link #prewarmCompletion}, for the process a commit message would use. */
+    public static void prewarmCommitMessage() {
+        prewarmFor(AiRequest.commitMessage("", ""));
+    }
+
+    private static void prewarmFor(@NotNull AiRequest probe) {
         CommitMessageSettings cfg = CommitMessageSettings.getInstance();
         CommitMessageSettings.State s = cfg.settings();
         String path = CliPathResolver.resolveOrNull(s.claudeCliPath, CLI_NAME);
         if (path == null) return;
         CliCapabilities caps = CliCapabilities.probe(path);
         if (!caps.known() || !WarmClaudePool.supported(caps)) return;
-        AiRequest probe = AiRequest.completion("", "", inlineModel, AiRequest.COMPLETION_SLOW_TIMEOUT);
         String model = AiCliCommand.claudeModelFor(probe, probe.modelOr(s.claudeModel));
         WarmClaudePool.prewarm(
             AiCliCommand.claudePooled(path, model, s.claudeExtraArgs, AiCliCommand.effortFor(probe, s.claudeEffort),

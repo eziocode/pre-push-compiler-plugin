@@ -79,10 +79,31 @@ public final class CodexAppServer {
 
     record Key(@NotNull String path, @NotNull Map<String, String> env) {}
 
+    /**
+     * Per-turn options.
+     *
+     * @param developerInstructions the task's rules, sent as developer instructions on {@code thread/start}
+     *                              instead of inside the user input (when the server accepts the field);
+     *                              {@code null} sends everything as user input
+     * @param outputSchema          JSON Schema (raw JSON text) constraining the final message, or {@code null}
+     * @param returnOnFinalAnswer   return as soon as a {@code final_answer} message completes instead of
+     *                              waiting for {@code turn/completed} (inline completions)
+     */
+    public record TurnOptions(@Nullable String developerInstructions, @Nullable String outputSchema,
+                              boolean returnOnFinalAnswer) {
+        public static final TurnOptions NONE = new TurnOptions(null, null, false);
+    }
+
+    /** Request fields newer app-servers accept; older ones may reject unknown fields, so each is probed. */
+    static final String P_DEVELOPER_INSTRUCTIONS = "thread.developerInstructions";
+    static final String P_OUTPUT_SCHEMA = "turn.outputSchema";
+    static final String P_SUMMARY = "turn.summary";
+
     private static final Map<Key, Server> SERVERS = new ConcurrentHashMap<>();
     private static final Map<String, Long> UNAVAILABLE_UNTIL = new ConcurrentHashMap<>();
     private static final Map<String, Boolean> SUPPORTED = new ConcurrentHashMap<>();
     private static final Map<String, Set<String>> FEATURES = new ConcurrentHashMap<>();
+    private static final Map<String, Set<String>> PARAMS = new ConcurrentHashMap<>();
     private static volatile @Nullable Path workDir;
     private static volatile boolean shutDown;
 
@@ -109,6 +130,19 @@ public final class CodexAppServer {
                                        @NotNull String prompt, @Nullable String model, @Nullable String effort,
                                        @Nullable String serviceTier, @NotNull Duration timeout,
                                        @NotNull String authHint, @Nullable Consumer<String> onPartial) throws Exception {
+        return run(label, path, env, prompt, model, effort, serviceTier, timeout, authHint, onPartial, TurnOptions.NONE);
+    }
+
+    /**
+     * As above with per-turn {@code options}. When {@code options.developerInstructions()} is set but the
+     * server does not accept it, the caller's {@code prompt} must already be self-contained:
+     * use {@link #acceptsDeveloperInstructions} to pick the prompt form.
+     */
+    public static @Nullable String run(@NotNull String label, @NotNull String path, @NotNull Map<String, String> env,
+                                       @NotNull String prompt, @Nullable String model, @Nullable String effort,
+                                       @Nullable String serviceTier, @NotNull Duration timeout,
+                                       @NotNull String authHint, @Nullable Consumer<String> onPartial,
+                                       @NotNull TurnOptions options) throws Exception {
         if (shutDown || !isSupported(path)) return null;
         long created = System.nanoTime();
         Key key = new Key(path, Map.copyOf(env));
@@ -120,7 +154,7 @@ public final class CodexAppServer {
             String text = server.request(label, prompt, model, effort, serviceTier, timeout, authHint, partial -> {
                 if (first[0] == 0) first[0] = System.nanoTime();
                 if (onPartial != null) onPartial.accept(partial);
-            });
+            }, options);
             ok = true;
             return text;
         } finally {
@@ -166,7 +200,8 @@ public final class CodexAppServer {
                 existing.close();
             }
             try {
-                Server started = Server.start(key, serverCommand(key.path(), features(key.path())), dir());
+                Server started = Server.start(key, serverCommand(key.path(), features(key.path())), dir(),
+                    params(key.path()));
                 SERVERS.put(key, started);
                 return started;
             } catch (Exception e) {
@@ -205,6 +240,61 @@ public final class CodexAppServer {
             ProcessExecution.Result r = probe(List.of(path, "features", "list"));
             return r == null || r.exitCode() != 0 ? Set.of() : parseFeatureNames(r.stdout());
         });
+    }
+
+    /**
+     * {@code true} when the app-server for {@code path} takes {@code developerInstructions}, so the
+     * rules can travel apart from the user input. Probes on first use (blocking, ~1 s): call it from
+     * the request or prewarm thread, never the EDT.
+     */
+    public static boolean acceptsDeveloperInstructions(@NotNull String path) {
+        return !shutDown && isSupported(path) && params(path).contains(P_DEVELOPER_INSTRUCTIONS);
+    }
+
+    /**
+     * Optional request fields this binary accepts, read from {@code codex app-server generate-json-schema};
+     * empty when the subcommand is missing or fails (then none of them is sent).
+     */
+    private static @NotNull Set<String> params(@NotNull String path) {
+        return PARAMS.computeIfAbsent(stamp(path), k -> {
+            Path out = null;
+            try {
+                out = Files.createTempDirectory("prepush-codex-schema");
+                ProcessExecution.Result r = probe(List.of(path, "app-server", "generate-json-schema", "--out", out.toString()));
+                if (r == null || r.exitCode() != 0) return Set.of();
+                Path thread = out.resolve("v2").resolve("ThreadStartParams.json");
+                Path turn = out.resolve("v2").resolve("TurnStartParams.json");
+                if (!Files.isRegularFile(thread) || !Files.isRegularFile(turn)) return Set.of();
+                return parseParams(Files.readString(thread), Files.readString(turn));
+            } catch (Exception e) {
+                return Set.of();
+            } finally {
+                AiCliRunner.deleteQuietly(out);
+            }
+        });
+    }
+
+    /** The optional fields ({@link #P_DEVELOPER_INSTRUCTIONS} …) listed in the two schemas' {@code properties}. */
+    static @NotNull Set<String> parseParams(@NotNull String threadStartSchema, @NotNull String turnStartSchema) {
+        Set<String> out = new LinkedHashSet<>();
+        Set<String> thread = propertyNames(threadStartSchema);
+        Set<String> turn = propertyNames(turnStartSchema);
+        if (thread.contains("developerInstructions")) out.add(P_DEVELOPER_INSTRUCTIONS);
+        if (turn.contains("outputSchema")) out.add(P_OUTPUT_SCHEMA);
+        if (turn.contains("summary")) out.add(P_SUMMARY);
+        return out;
+    }
+
+    private static @NotNull Set<String> propertyNames(@NotNull String schema) {
+        try {
+            com.google.gson.JsonElement root = com.google.gson.JsonParser.parseString(schema);
+            if (root.isJsonObject() && root.getAsJsonObject().get("properties") instanceof com.google.gson.JsonObject p) {
+                return p.keySet();
+            }
+        } catch (RuntimeException ignored) {
+            // malformed schema: treat as no optional fields
+        }
+        return Set.of();
     }
 
     /** First column of {@code codex features list}. */
@@ -276,6 +366,8 @@ public final class CodexAppServer {
     public static void clearCache() {
         SUPPORTED.clear();
         FEATURES.clear();
+        PARAMS.clear();
+        AiCliModels.clearCodexFastModel();
         UNAVAILABLE_UNTIL.clear();
     }
 
@@ -294,6 +386,7 @@ public final class CodexAppServer {
     static final class Server {
         private final CliChannel channel;
         private final Path cwd;
+        private final Set<String> params;
         private final AtomicLong ids = new AtomicLong(1);
         private final Map<Long, CompletableFuture<Map<?, ?>>> pending = new ConcurrentHashMap<>();
         private final Map<String, BlockingQueue<Map<?, ?>>> threads = new ConcurrentHashMap<>();
@@ -302,18 +395,26 @@ public final class CodexAppServer {
         private volatile long lastUsedAt = System.currentTimeMillis();
         private volatile boolean dead;
 
-        private Server(@NotNull CliChannel channel, @NotNull Path cwd) {
+        private Server(@NotNull CliChannel channel, @NotNull Path cwd, @NotNull Set<String> params) {
             this.channel = channel;
             this.cwd = cwd;
+            this.params = Set.copyOf(params);
         }
 
-        static @NotNull Server start(@NotNull Key key, @NotNull List<String> command, @NotNull Path cwd) throws Exception {
-            return open(CliChannel.start(command, cwd, key.env()), cwd);
+        static @NotNull Server start(@NotNull Key key, @NotNull List<String> command, @NotNull Path cwd,
+                                     @NotNull Set<String> params) throws Exception {
+            return open(CliChannel.start(command, cwd, key.env()), cwd, params);
         }
 
-        /** Wraps a started channel and runs the {@code initialize} handshake. */
+        /** Wraps a started channel and runs the {@code initialize} handshake; no optional request fields. */
         static @NotNull Server open(@NotNull CliChannel channel, @NotNull Path cwd) throws Exception {
-            Server server = new Server(channel, cwd);
+            return open(channel, cwd, Set.of());
+        }
+
+        /** As above; {@code params} are the optional request fields this server accepts. */
+        static @NotNull Server open(@NotNull CliChannel channel, @NotNull Path cwd, @NotNull Set<String> params)
+                throws Exception {
+            Server server = new Server(channel, cwd, params);
             Thread dispatcher = new Thread(server::dispatch, "PrePushChecker-CodexAppServer");
             dispatcher.setDaemon(true);
             dispatcher.start();
@@ -445,12 +546,32 @@ public final class CodexAppServer {
         @NotNull String request(@NotNull String label, @NotNull String prompt, @Nullable String model,
                                 @Nullable String effort, @Nullable String serviceTier, @NotNull Duration timeout,
                                 @NotNull String authHint, @NotNull Consumer<String> onText) throws Exception {
+            return request(label, prompt, model, effort, serviceTier, timeout, authHint, onText, TurnOptions.NONE);
+        }
+
+        boolean accepts(@NotNull String param) {
+            return params.contains(param);
+        }
+
+        /**
+         * One ephemeral turn. The answer is the last non-commentary agent message (Codex may narrate
+         * before answering; that text never reaches the caller). With
+         * {@code options.returnOnFinalAnswer()} the call returns at the {@code final_answer} message and
+         * interrupts the rest of the turn.
+         */
+        @NotNull String request(@NotNull String label, @NotNull String prompt, @Nullable String model,
+                                @Nullable String effort, @Nullable String serviceTier, @NotNull Duration timeout,
+                                @NotNull String authHint, @NotNull Consumer<String> onText,
+                                @NotNull TurnOptions options) throws Exception {
             touch();
             served.incrementAndGet();
             long deadline = System.nanoTime() + timeout.toNanos();
             StringBuilder start = new StringBuilder("{\"ephemeral\":true,\"approvalPolicy\":\"never\",\"sandbox\":\"read-only\"");
             start.append(",\"cwd\":").append(JsonUtil.quoted(cwd.toString()));
             start.append(",\"baseInstructions\":").append(JsonUtil.quoted(BASE_INSTRUCTIONS));
+            if (options.developerInstructions() != null && accepts(P_DEVELOPER_INSTRUCTIONS)) {
+                start.append(",\"developerInstructions\":").append(JsonUtil.quoted(options.developerInstructions()));
+            }
             if (model != null && !model.isBlank()) start.append(",\"model\":").append(JsonUtil.quoted(model.trim()));
             if (serviceTier != null) start.append(",\"serviceTier\":").append(JsonUtil.quoted(serviceTier));
             start.append('}');
@@ -466,12 +587,18 @@ public final class CodexAppServer {
                 StringBuilder turn = new StringBuilder("{\"threadId\":").append(JsonUtil.quoted(threadId))
                     .append(",\"input\":[{\"type\":\"text\",\"text\":").append(JsonUtil.quoted(prompt)).append("}]");
                 if (effort != null && !effort.isBlank()) turn.append(",\"effort\":").append(JsonUtil.quoted(effort.trim()));
+                // No reasoning summary: nobody reads it and it is generated before the answer.
+                if (accepts(P_SUMMARY)) turn.append(",\"summary\":\"none\"");
+                if (options.outputSchema() != null && accepts(P_OUTPUT_SCHEMA)) {
+                    turn.append(",\"outputSchema\":").append(options.outputSchema());
+                }
                 turn.append('}');
                 Map<?, ?> turnStarted = call("turn/start", turn.toString(), timeout);
                 if (turnStarted.get("error") != null) throw failure(label, turnStarted, authHint);
                 turnId = turnIdOf(turnStarted);
 
                 StringBuilder text = new StringBuilder();
+                String textItem = null;
                 String finalText = null;
                 String lastError = null;
                 ProgressIndicator indicator = ProgressIndicatorProvider.getGlobalProgressIndicator();
@@ -489,6 +616,13 @@ public final class CodexAppServer {
                             + AiCliRunner.errorSummary(channel.stderr()) + "\n" + authHint);
                         case "item/agentMessage/delta" -> {
                             if (params.get("delta") instanceof String d) {
+                                // A new message starts over: partial text is one message, never a join.
+                                Object item = params.get("itemId");
+                                String itemId = item == null ? null : String.valueOf(item);
+                                if (itemId != null && !itemId.equals(textItem)) {
+                                    textItem = itemId;
+                                    text.setLength(0);
+                                }
                                 text.append(d);
                                 onText.accept(text.toString());
                             }
@@ -496,7 +630,12 @@ public final class CodexAppServer {
                         case "item/completed" -> {
                             if (params.get("item") instanceof Map<?, ?> item && "agentMessage".equals(item.get("type"))
                                     && item.get("text") instanceof String t) {
-                                finalText = finalText == null ? t : finalText + "\n" + t;
+                                Object phase = item.get("phase");
+                                if ("commentary".equals(phase)) continue;
+                                finalText = t;
+                                if (options.returnOnFinalAnswer() && "final_answer".equals(phase)) {
+                                    return t.trim(); // finally interrupts the rest of the turn
+                                }
                             }
                         }
                         case "error" -> {

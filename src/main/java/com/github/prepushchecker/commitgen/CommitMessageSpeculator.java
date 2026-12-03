@@ -54,6 +54,7 @@ public final class CommitMessageSpeculator implements Disposable {
     public void panelShown(@NotNull List<Change> included, @NotNull List<Path> includedUnversioned) {
         if (!CommitMessageSettings.getInstance().settings().commitGenerateUsed) return;
         if (included.isEmpty() && includedUnversioned.isEmpty()) return;
+        prewarmCli();
         int sig = 31 * included.hashCode() + includedUnversioned.hashCode();
         long now = System.currentTimeMillis();
         synchronized (lock) {
@@ -70,6 +71,35 @@ public final class CommitMessageSpeculator implements Disposable {
             pending = AppExecutorUtil.getAppScheduledExecutorService()
                 .schedule(this::runIfQuiet, DEBOUNCE_MS, TimeUnit.MILLISECONDS);
         }
+    }
+
+    static final long PREWARM_INTERVAL_MS = 60_000L;
+    private static volatile long lastPrewarmAt;
+
+    /**
+     * While the commit panel is open with a Claude or Codex CLI provider, keeps that CLI's process
+     * ready (a pre-started {@code claude}, the {@code codex app-server} with its probes and first turn
+     * done) so Generate does not pay the CLI's cold start. At most once a minute, on a pooled thread.
+     */
+    static void prewarmCli() {
+        String selected = CommitMessageSettings.getInstance().settings().selectedProvider;
+        boolean claude = CommitMessageProvider.Id.CLAUDE_CLI.name().equals(selected);
+        boolean codex = CommitMessageProvider.Id.CODEX_CLI.name().equals(selected);
+        if (!claude && !codex) return;
+        long now = System.currentTimeMillis();
+        if (now - lastPrewarmAt < PREWARM_INTERVAL_MS) return;
+        lastPrewarmAt = now;
+        AppExecutorUtil.getAppExecutorService().execute(() -> {
+            try {
+                if (claude) {
+                    com.github.prepushchecker.commitgen.providers.ClaudeCliProvider.prewarmCommitMessage();
+                } else {
+                    com.github.prepushchecker.commitgen.providers.CodexCliProvider.prewarm();
+                }
+            } catch (Exception e) {
+                LOG.debug("AI CLI prewarm for commit messages failed", e);
+            }
+        });
     }
 
     private void runIfQuiet() {

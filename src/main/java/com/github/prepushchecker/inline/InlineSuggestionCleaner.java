@@ -46,8 +46,66 @@ public final class InlineSuggestionCleaner {
             }
         }
 
-        text = stripTrailing(text);
+        text = trimLineRestOverlap(stripTrailing(text), suffix);
+        text = reindent(stripTrailing(text), prefix);
         return text.isBlank() ? "" : text;
+    }
+
+    static final int MIN_OVERLAP = 3;
+
+    /**
+     * Drops the end of a single-line answer that repeats code already after the cursor on this line:
+     * at {@code s.|length();} the answer {@code trim().length();} becomes {@code trim().}, so accepting
+     * it does not leave {@code length();} twice. Only an overlap of at least {@link #MIN_OVERLAP} chars
+     * that starts on a token boundary counts.
+     */
+    static String trimLineRestOverlap(String text, String suffix) {
+        if (text.indexOf('\n') >= 0) return text;
+        int nl = suffix.indexOf('\n');
+        String rest = (nl < 0 ? suffix : suffix.substring(0, nl)).stripTrailing();
+        if (rest.isBlank()) return text;
+        for (int k = Math.min(text.length(), rest.length()); k >= MIN_OVERLAP; k--) {
+            int start = text.length() - k;
+            if (!rest.startsWith(text.substring(start))) continue;
+            if (start > 0 && Character.isJavaIdentifierPart(text.charAt(start - 1))
+                    && Character.isJavaIdentifierPart(text.charAt(start))) continue; // mid-token
+            return text.substring(0, start);
+        }
+        return text;
+    }
+
+    /**
+     * Gives continuation lines the caret line's indentation when the model wrote them with none at all
+     * (it saw the cursor column, not the line's indent). Only when no continuation line is indented
+     * already, so intended dedents ({@code }} closing a block) are left as they are.
+     */
+    static String reindent(String text, String prefix) {
+        int nl = text.indexOf('\n');
+        if (nl < 0) return text;
+        String base = leadingWhitespace(lastLine(prefix));
+        if (base.isEmpty()) return text;
+        String[] lines = text.split("\n", -1);
+        for (int i = 1; i < lines.length; i++) {
+            if (!lines[i].isBlank() && Character.isWhitespace(lines[i].charAt(0))) return text;
+        }
+        StringBuilder out = new StringBuilder(lines[0]);
+        for (int i = 1; i < lines.length; i++) {
+            out.append('\n');
+            if (!lines[i].isBlank()) out.append(base);
+            out.append(lines[i]);
+        }
+        return out.toString();
+    }
+
+    private static String lastLine(String s) {
+        int nl = s.lastIndexOf('\n');
+        return nl < 0 ? s : s.substring(nl + 1);
+    }
+
+    private static String leadingWhitespace(String line) {
+        int i = 0;
+        while (i < line.length() && (line.charAt(i) == ' ' || line.charAt(i) == '\t')) i++;
+        return line.substring(0, i);
     }
 
     /** Openers minus closers over {@code ()[]{}}. */

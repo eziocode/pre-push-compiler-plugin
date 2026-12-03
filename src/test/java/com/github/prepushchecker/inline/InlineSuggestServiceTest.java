@@ -134,6 +134,41 @@ public class InlineSuggestServiceTest extends BasePlatformTestCase {
         assertEquals("d", InlineGhostText.current(myFixture.getEditor()));
     }
 
+    private static void pumpUntil(java.util.function.BooleanSupplier done) {
+        long deadline = System.currentTimeMillis() + 5_000;
+        while (!done.getAsBoolean() && System.currentTimeMillis() < deadline) {
+            PlatformTestUtil.dispatchAllEventsInIdeEventQueue();
+            try {
+                Thread.sleep(10);
+            } catch (InterruptedException e) {
+                throw new RuntimeException(e);
+            }
+        }
+    }
+
+    public void testStreamedLinesShowBeforeTheAnswerEnds() {
+        myFixture.configureByText("A.txt", "<caret>");
+        fake.stream("first line\nsecond li", "first line\nsecond line");
+        myFixture.type("go ");
+        fake.awaitStarted();
+        pumpUntil(() -> InlineGhostText.isShowing(myFixture.getEditor()));
+        assertEquals("first line", InlineGhostText.current(myFixture.getEditor())); // only complete lines
+        fake.release();
+        settle();
+        assertEquals("first line\nsecond line", InlineGhostText.current(myFixture.getEditor()));
+    }
+
+    public void testEmptyFinalAnswerRemovesStreamedStart() {
+        myFixture.configureByText("A.txt", "<caret>");
+        fake.stream("maybe this\n", "");
+        myFixture.type("go ");
+        fake.awaitStarted();
+        pumpUntil(() -> InlineGhostText.isShowing(myFixture.getEditor()));
+        fake.release();
+        settle();
+        assertFalse(InlineGhostText.isShowing(myFixture.getEditor()));
+    }
+
     public void testCachedAnswerAdaptsToTypeAhead() {
         myFixture.configureByText("A.txt", "<caret>");
         fake.answer("world");
@@ -367,6 +402,14 @@ public class InlineSuggestServiceTest extends BasePlatformTestCase {
         private record Release(String text) {
         }
 
+        private record Stream(String partial, String text) {
+        }
+
+        /** Next call streams {@code partial}, then blocks until {@link #release()} and answers {@code text}. */
+        void stream(String partial, String text) {
+            queue.add(new Stream(partial, text));
+        }
+
         void answer(String text) {
             queue.add(text);
         }
@@ -421,6 +464,13 @@ public class InlineSuggestServiceTest extends BasePlatformTestCase {
             assertEquals(AiRequest.Kind.COMPLETION, request.kind());
             Object next = queue.poll();
             if (next instanceof RuntimeException e) throw e;
+            if (next instanceof Stream st) {
+                assertNotNull("completions must accept partial answers", request.onPartial());
+                request.onPartial().accept(st.partial());
+                started.countDown();
+                if (!released.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("never released");
+                return st.text();
+            }
             if (next instanceof Release r) {
                 started.countDown();
                 try {

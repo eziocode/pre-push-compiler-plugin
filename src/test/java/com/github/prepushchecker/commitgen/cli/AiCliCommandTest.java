@@ -8,6 +8,24 @@ import java.util.List;
 
 public class AiCliCommandTest extends TestCase {
 
+    public void testCodexModelForUsesFastTierOnlyForShortRequests() {
+        AiRequest completion = AiRequest.completion("s", "u", null, AiRequest.COMPLETION_FAST_TIMEOUT);
+        AiRequest commit = AiRequest.commitMessage("s", "u");
+        AiRequest review = AiRequest.review("s", "u");
+        assertEquals("gpt-6-luna", AiCliCommand.codexModelFor(completion, "", "gpt-6-luna"));
+        assertEquals("gpt-6-luna", AiCliCommand.codexModelFor(commit, null, "gpt-6-luna"));
+        assertNull(AiCliCommand.codexModelFor(review, "", "gpt-6-luna"));
+        assertEquals("gpt-6.2-sol", AiCliCommand.codexModelFor(commit, " gpt-6.2-sol ", "gpt-6-luna"));
+        assertNull(AiCliCommand.codexModelFor(commit, "", null)); // still unknown: Codex default
+    }
+
+    public void testInstructionsCarryTheReplyRuleAndCombinedPromptIsUnchanged() {
+        AiRequest commit = AiRequest.commitMessage("RULES", "DIFF");
+        assertEquals("RULES\n\n" + AiCliCommand.replyRule(commit), AiCliCommand.instructions("RULES", commit));
+        assertEquals("RULES\n\n" + AiCliCommand.replyRule(commit) + "\n\n---\n\nDIFF\n",
+            AiCliCommand.combinePrompt("RULES", "DIFF", commit));
+    }
+
     public void testClaudeWithoutModel() {
         assertEquals(List.of("/bin/claude", "-p", "--output-format", "text"),
             AiCliCommand.claude("/bin/claude", "", null));

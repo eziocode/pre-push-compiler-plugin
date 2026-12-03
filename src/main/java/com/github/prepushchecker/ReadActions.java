@@ -13,4 +13,13 @@ public final class ReadActions {
     public static <T> T compute(@NotNull Callable<T> computation) {
         return ReadAction.nonBlocking(computation).executeSynchronously();
     }
+
+    /**
+     * As {@link #compute}, run once every document of {@code project} is committed, so PSI offsets
+     * match document offsets (e.g. reading PSI at the caret while the user types). Background threads only.
+     */
+    public static <T> T computeCommitted(@NotNull com.intellij.openapi.project.Project project,
+                                         @NotNull Callable<T> computation) {
+        return ReadAction.nonBlocking(computation).withDocumentsCommitted(project).executeSynchronously();
+    }
 }

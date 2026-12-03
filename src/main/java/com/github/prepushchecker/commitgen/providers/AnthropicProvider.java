@@ -54,6 +54,22 @@ public final class AnthropicProvider implements CommitMessageProvider {
         return text.trim();
     }
 
+    /**
+     * The user content. With a stable prefix (inline completions: the related-code block that repeats
+     * while the user types) it is split into two text blocks and the first one gets a cache breakpoint,
+     * so later keystrokes read system prompt + context from the prompt cache. A prefix below the
+     * model's minimum is simply not cached (no error).
+     */
+    static String userContent(AiRequest request, String userPrompt) {
+        int stable = request.stableUserChars();
+        if (stable <= 0 || stable >= userPrompt.length() || !userPrompt.equals(request.user())) {
+            return JsonUtil.quoted(userPrompt);
+        }
+        return "[{\"type\":\"text\",\"text\":" + JsonUtil.quoted(userPrompt.substring(0, stable))
+            + ",\"cache_control\":{\"type\":\"ephemeral\"}},"
+            + "{\"type\":\"text\",\"text\":" + JsonUtil.quoted(userPrompt.substring(stable)) + "}]";
+    }
+
     private static HttpResponse<String> send(HttpClient client, String apiKey, AiRequest request, String model,
                                              String systemPrompt, String userPrompt, boolean temperature)
             throws Exception {
@@ -64,7 +80,7 @@ public final class AnthropicProvider implements CommitMessageProvider {
             + (temperature ? "\"temperature\":0," : "")
             + "\"system\":" + JsonUtil.quoted(systemPrompt) + ","
             + "\"messages\":["
-            + "{\"role\":\"user\",\"content\":" + JsonUtil.quoted(userPrompt) + "}"
+            + "{\"role\":\"user\",\"content\":" + userContent(request, userPrompt) + "}"
             + "]}";
         HttpRequest httpRequest = HttpRequest.newBuilder()
             .uri(URI.create(API_URL))

@@ -22,19 +22,29 @@ public final class InlineSuggestionCache {
     };
 
     public synchronized void put(@NotNull String path, @NotNull String prefix, @NotNull String suggestion) {
-        entries.put(key(path, prefix), suggestion);
+        put(path, prefix, "", suggestion);
+    }
+
+    /** {@code lineRest}: the text after the caret up to the line end; the same prefix inside {@code f(|)} and at a bare line end differ. */
+    public synchronized void put(@NotNull String path, @NotNull String prefix, @NotNull String lineRest,
+                                 @NotNull String suggestion) {
+        entries.put(key(path, prefix, lineRest), suggestion);
     }
 
     public synchronized @Nullable String get(@NotNull String path, @NotNull String prefix) {
-        return entries.get(key(path, prefix));
+        return get(path, prefix, "");
+    }
+
+    public synchronized @Nullable String get(@NotNull String path, @NotNull String prefix, @NotNull String lineRest) {
+        return entries.get(key(path, prefix, lineRest));
     }
 
     public synchronized void clear() {
         entries.clear();
     }
 
-    private static String key(String path, String prefix) {
+    private static String key(String path, String prefix, String lineRest) {
         String tail = prefix.length() > KEY_TAIL ? prefix.substring(prefix.length() - KEY_TAIL) : prefix;
-        return path + '\u0000' + tail;
+        return path + '\u0000' + tail + '\u0000' + lineRest.strip();
     }
 }

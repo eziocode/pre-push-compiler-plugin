@@ -34,7 +34,7 @@ public final class OllamaProvider implements CommitMessageProvider {
             + "\"model\":" + JsonUtil.quoted(model) + ","
             + "\"stream\":false,"
             // Reviews must give the same findings on every run: greedy sampling with a fixed seed.
-            + (request.kind() == AiRequest.Kind.REVIEW ? "\"options\":{\"temperature\":0,\"seed\":0}," : "")
+            + options(request)
             + "\"messages\":["
             + "{\"role\":\"system\",\"content\":" + JsonUtil.quoted(systemPrompt) + "},"
             + "{\"role\":\"user\",\"content\":" + JsonUtil.quoted(userPrompt) + "}"
@@ -71,4 +71,17 @@ public final class OllamaProvider implements CommitMessageProvider {
 
     @Override
     public @NotNull Id id() { return Id.OLLAMA; }
+
+    /**
+     * Sampling options. Reviews: greedy with a fixed seed (same findings every run). Inline
+     * completions: near-greedy and capped at the request's output budget, so a local model stops
+     * instead of writing a whole file.
+     */
+    static String options(AiRequest request) {
+        return switch (request.kind()) {
+            case REVIEW -> "\"options\":{\"temperature\":0,\"seed\":0},";
+            case COMPLETION -> "\"options\":{\"temperature\":0.1,\"num_predict\":" + request.maxOutputTokens() + "},";
+            default -> "";
+        };
+    }
 }

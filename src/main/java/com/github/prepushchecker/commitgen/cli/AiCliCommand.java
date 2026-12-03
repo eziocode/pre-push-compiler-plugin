@@ -134,6 +134,18 @@ public final class AiCliCommand {
     }
 
     /**
+     * Codex counterpart of {@link #claudeModelFor}: the configured model, else {@code fast} (the
+     * catalogue's small tier, see {@link AiCliModels#codexFastModelCached}) for inline completions and
+     * commit messages. Review and fix keep Codex's default. {@code null} means Codex's default.
+     */
+    public static @Nullable String codexModelFor(@NotNull AiRequest request, @Nullable String configured,
+                                                 @Nullable String fast) {
+        if (!isBlank(configured)) return configured.trim();
+        boolean quick = request.kind() == AiRequest.Kind.COMPLETION || request.kind() == AiRequest.Kind.COMMIT_MESSAGE;
+        return quick && !isBlank(fast) ? fast.trim() : null;
+    }
+
+    /**
      * Speed flags for catalog CLIs run through an args template, inserted right after the binary
      * and only when the installed version lists them (copilot: no built-in MCP servers, no repo
      * instructions; gemini / qwen: no extensions).
@@ -327,12 +339,15 @@ public final class AiCliCommand {
      */
     public static @NotNull String combinePrompt(@NotNull String systemPrompt, @NotNull String userPrompt,
                                                 boolean structured) {
-        String reply = structured
+        return systemPrompt.strip() + "\n\n" + replyRule(structured) + "\n\n---\n\n" + userPrompt.strip() + "\n";
+    }
+
+    private static @NotNull String replyRule(boolean structured) {
+        return structured
             ? "Reply with ONLY the JSON object described above — no prose, no explanation, "
                 + "do not run tools or edit files."
             : "Reply with ONLY the commit message text — no preamble, no code fences, "
                 + "do not run tools or edit files.";
-        return systemPrompt.strip() + "\n\n" + reply + "\n\n---\n\n" + userPrompt.strip() + "\n";
     }
 
     /**
@@ -341,12 +356,24 @@ public final class AiCliCommand {
      */
     public static @NotNull String combinePrompt(@NotNull String systemPrompt, @NotNull String userPrompt,
                                                 @NotNull AiRequest request) {
-        if (request.kind() != AiRequest.Kind.COMPLETION) {
-            return combinePrompt(systemPrompt, userPrompt, request.structured());
+        return systemPrompt.strip() + "\n\n" + replyRule(request) + "\n\n---\n\n" + userPrompt.strip() + "\n";
+    }
+
+    /**
+     * The system prompt plus the reply rule, for a CLI that takes instructions apart from the task
+     * (codex app-server {@code developerInstructions}). The user prompt then goes alone as the input.
+     */
+    public static @NotNull String instructions(@NotNull String systemPrompt, @NotNull AiRequest request) {
+        return systemPrompt.strip() + "\n\n" + replyRule(request);
+    }
+
+    /** The closing "reply with only \u2026" rule for {@code request}'s kind. */
+    public static @NotNull String replyRule(@NotNull AiRequest request) {
+        if (request.kind() == AiRequest.Kind.COMPLETION) {
+            return "Reply with ONLY the code to insert \u2014 no explanation, no code fences, "
+                + "do not run tools or edit files.";
         }
-        String reply = "Reply with ONLY the code to insert \u2014 no explanation, no code fences, "
-            + "do not run tools or edit files.";
-        return systemPrompt.strip() + "\n\n" + reply + "\n\n---\n\n" + userPrompt.strip() + "\n";
+        return replyRule(request.structured());
     }
 
     private static boolean isBlank(@Nullable String s) {

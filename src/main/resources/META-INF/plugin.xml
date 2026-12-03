@@ -81,6 +81,15 @@
     ]]></description>
 
     <change-notes><![CDATA[
+        <h3>3.6.0 — Project-aware inline suggestions, faster and stricter Codex</h3>
+        <ul>
+            <li>Inline suggestions use the IDE's index to send what the cursor needs: types and methods used in the current method, members after <code>x.</code>, project classes matching a name you type, similar code from recently opened files and your recent edits. Only the most relevant parts are sent.</li>
+            <li>Context is reused while you type in one method and placed first so providers can cache it. Multi-line suggestions from Claude and Codex CLI appear line by line.</li>
+            <li>Suggestions come sooner after <code>.</code>, <code>(</code> and a new line, and keep the current line's indentation.</li>
+            <li>Fixed: Tab with the completion popup open deleted the code after the cursor. It now accepts the inline suggestion; Enter still picks the popup item.</li>
+            <li>Codex CLI uses its fast model when none is set, gets rules as developer instructions, writes commit messages to a schema and answers as soon as its message is done.</li>
+            <li>Commit messages are checked against your length, prefix and Conventional Commits settings, and fixed once if needed. Large diffs are shortened per file.</li>
+        </ul>
         <h3>3.5.0 — Feature tour, merge-proof review, review on push by default</h3>
         <ul>
             <li>New feature tour for first-time users. Skip or Done hides it; it returns only when a release adds a feature. Help → Pre-Push Checker Feature Tour reopens it.</li>
@@ -487,6 +496,8 @@
         <backspaceHandlerDelegate implementation="com.github.prepushchecker.inline.InlineBackspaceHandler"/>
         <editorActionHandler action="EditorTab" implementationClass="com.github.prepushchecker.inline.InlineTabHandler" order="first"/>
         <editorActionHandler action="EditorEscape" implementationClass="com.github.prepushchecker.inline.InlineEscapeHandler" order="first"/>
+        <!-- Tab in the completion popup (Replace) would overwrite code after the caret; with ghost text at the caret it accepts that instead. -->
+        <editorActionHandler action="EditorChooseLookupItemReplace" implementationClass="com.github.prepushchecker.inline.InlineLookupTabHandler" order="first"/>
         <projectService
             serviceImplementation="com.github.prepushchecker.commitgen.CommitMessageGeneratorService"/>
         <!-- Settings → Tools → Pre-Push Checker (General) with AI Provider, Commit Message, Code Review -->
@@ -543,6 +554,8 @@
     <projectListeners>
         <listener class="com.github.prepushchecker.inline.InlineSuggestService$LookupListener"
                   topic="com.intellij.codeInsight.lookup.LookupManagerListener"/>
+        <listener class="com.github.prepushchecker.inline.context.RecentFiles$Listener"
+                  topic="com.intellij.openapi.fileEditor.FileEditorManagerListener"/>
     </projectListeners>
 
     <actions>

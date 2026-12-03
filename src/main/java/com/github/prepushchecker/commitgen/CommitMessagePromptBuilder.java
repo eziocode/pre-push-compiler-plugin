@@ -45,7 +45,12 @@ final class CommitMessagePromptBuilder {
 
     private CommitMessagePromptBuilder() {}
 
-    record Prompt(@NotNull String system, @NotNull String user) {}
+    /** The prompts plus the rules of {@code system} that {@link CommitMessageValidator} can check. */
+    record Prompt(@NotNull String system, @NotNull String user, @NotNull CommitMessageValidator.Rules rules) {
+        Prompt(@NotNull String system, @NotNull String user) {
+            this(system, user, CommitMessageValidator.Rules.NONE);
+        }
+    }
 
     /** Two context lines instead of git's three: a smaller prompt, and the AI answers sooner. */
     static final String DIFF_CONTEXT = "--unified=2";
@@ -154,10 +159,10 @@ final class CommitMessagePromptBuilder {
                                         @Nullable String currentBranch,
                                         @Nullable String repoRoot) {
         if (diff.isBlank()) throw new IllegalArgumentException("No diff content.");
-        if (diff.length() > MAX_DIFF_CHARS) {
-            diff = diff.substring(0, MAX_DIFF_CHARS) + "\n\n[diff truncated — first "
-                + MAX_DIFF_CHARS + " chars shown]";
-        }
+        // Every file stays listed and keeps its header and first hunks; the rules' file-type gates
+        // need all of them, not just whatever fit before a head cut.
+        List<String> files = parseFileNamesFromDiff(diff);
+        diff = fitDiff(diff, MAX_DIFF_CHARS);
         CommitMessageSettings.State s = CommitMessageSettings.getInstance().settings();
         String branch = normalizeBranchForPrompt(currentBranch);
 
@@ -165,7 +170,6 @@ final class CommitMessagePromptBuilder {
         if (branch != null && !branch.isBlank() && !branch.equals("HEAD")) {
             user.append("Current branch: ").append(branch).append("\n\n");
         }
-        List<String> files = parseFileNamesFromDiff(diff);
         if (!files.isEmpty()) {
             user.append("Staged files:\n");
             files.forEach(f -> user.append("- ").append(f).append("\n"));
@@ -173,7 +177,76 @@ final class CommitMessagePromptBuilder {
         }
         user.append("Git diff:\n```\n").append(diff).append("\n```");
 
-        return new Prompt(buildSystemPrompt(project, s, branch, repoRoot), user.toString());
+        String mdRules = loadMarkdownRules(project, s.customRulesFilePath);
+        boolean hasCustomRules = mdRules != null && !mdRules.isBlank();
+        CommitMessageValidator.Rules rules = new CommitMessageValidator.Rules(
+            Math.max(0, s.maxSubjectLength), expandedPrefix(s, branch), s.useConventionalCommits && !hasCustomRules);
+        return new Prompt(buildSystemPrompt(project, s, branch, repoRoot), user.toString(), rules);
+    }
+
+    /**
+     * Fits {@code diff} into {@code max} characters without dropping any file: each file keeps its
+     * header (up to the first {@code @@}); the rest of the budget is shared fairly (small files are
+     * kept whole, large ones share what is left) and each body is cut at a line boundary with a
+     * note of how many lines were left out. Pure.
+     */
+    static @NotNull String fitDiff(@NotNull String diff, int max) {
+        if (diff.length() <= max) return diff;
+        List<String> sections = splitByFile(diff);
+        int n = sections.size();
+        String[] headers = new String[n];
+        String[] bodies = new String[n];
+        int headerTotal = 0;
+        for (int i = 0; i < n; i++) {
+            String sec = sections.get(i);
+            int hunk = sec.startsWith("@@") ? 0 : sec.indexOf("\n@@");
+            int split = hunk < 0 ? sec.length() : hunk == 0 ? 0 : hunk + 1;
+            headers[i] = sec.substring(0, split);
+            bodies[i] = sec.substring(split);
+            headerTotal += headers[i].length();
+        }
+        int remaining = Math.max(0, max - headerTotal);
+        // Water-filling: visit bodies smallest first, each gets min(its size, fair share of what is left).
+        Integer[] order = new Integer[n];
+        for (int i = 0; i < n; i++) order[i] = i;
+        java.util.Arrays.sort(order, java.util.Comparator.comparingInt(i -> bodies[i].length()));
+        int[] budget = new int[n];
+        for (int k = 0; k < n; k++) {
+            int i = order[k];
+            int share = remaining / (n - k);
+            budget[i] = Math.min(bodies[i].length(), share);
+            remaining -= budget[i];
+        }
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < n; i++) {
+            out.append(headers[i]);
+            String body = bodies[i];
+            if (body.length() <= budget[i]) {
+                out.append(body);
+                continue;
+            }
+            int cut = body.lastIndexOf('\n', Math.max(0, budget[i] - 1));
+            String kept = cut <= 0 ? "" : body.substring(0, cut + 1);
+            int dropped = (int) body.substring(kept.length()).chars().filter(c -> c == '\n').count();
+            out.append(kept).append("… (").append(Math.max(1, dropped)).append(" more lines of this file not shown)\n");
+        }
+        return out.toString();
+    }
+
+    /** Splits a unified diff into one section per {@code diff --git} header (text before the first kept as-is). */
+    private static @NotNull List<String> splitByFile(@NotNull String diff) {
+        List<String> out = new ArrayList<>();
+        int start = 0;
+        int from = diff.startsWith("diff --git ") ? 1 : 0;
+        while (true) {
+            int next = diff.indexOf("\ndiff --git ", from);
+            if (next < 0) break;
+            out.add(diff.substring(start, next + 1));
+            start = next + 1;
+            from = next + 1;
+        }
+        out.add(diff.substring(start));
+        return out;
     }
 
     // ── Diff collection ───────────────────────────────────────────────────────
@@ -391,16 +464,9 @@ final class CommitMessagePromptBuilder {
         if (s.maxSubjectLength > 0) {
             sb.append("Keep the subject line under ").append(s.maxSubjectLength).append(" characters.\n");
         }
-        if (!s.prefixTemplate.isBlank()) {
-            String prefix = s.prefixTemplate;
-            if (prefix.contains("{branch}")) {
-                String branch = (currentBranch != null && !currentBranch.isBlank()
-                    && !currentBranch.equals("HEAD")) ? currentBranch : "";
-                prefix = prefix.replace("{branch}", branch);
-            }
-            if (!prefix.isBlank()) {
-                sb.append("Prepend every commit subject with: ").append(prefix).append("\n");
-            }
+        String prefix = expandedPrefix(s, currentBranch);
+        if (!prefix.isBlank()) {
+            sb.append("Prepend every commit subject with: ").append(prefix).append("\n");
         }
         if (!s.language.isBlank()) {
             sb.append("Write in ").append(s.language).append(".\n");
@@ -413,6 +479,18 @@ final class CommitMessagePromptBuilder {
         }
 
         return sb.toString().trim();
+    }
+
+    /** The prefix template with {@code {branch}} filled in; "" when none applies. */
+    static @NotNull String expandedPrefix(@NotNull CommitMessageSettings.State s, @Nullable String currentBranch) {
+        if (s.prefixTemplate == null || s.prefixTemplate.isBlank()) return "";
+        String prefix = s.prefixTemplate;
+        if (prefix.contains("{branch}")) {
+            String branch = (currentBranch != null && !currentBranch.isBlank()
+                && !currentBranch.equals("HEAD")) ? currentBranch : "";
+            prefix = prefix.replace("{branch}", branch);
+        }
+        return prefix.isBlank() ? "" : prefix;
     }
 
     // ── Branch resolution ─────────────────────────────────────────────────────

@@ -18,12 +18,19 @@ public record AiRequest(@NotNull String system,
                         int maxOutputTokens,
                         @NotNull Duration timeout,
                         @Nullable String model,
-                        @Nullable java.util.function.Consumer<String> onPartial) {
+                        @Nullable java.util.function.Consumer<String> onPartial,
+                        int stableUserChars) {
 
     /** Request without partial-answer updates. */
     public AiRequest(@NotNull String system, @NotNull String user, @NotNull Kind kind, int maxOutputTokens,
                      @NotNull Duration timeout, @Nullable String model) {
-        this(system, user, kind, maxOutputTokens, timeout, model, null);
+        this(system, user, kind, maxOutputTokens, timeout, model, null, 0);
+    }
+
+    public AiRequest(@NotNull String system, @NotNull String user, @NotNull Kind kind, int maxOutputTokens,
+                     @NotNull Duration timeout, @Nullable String model,
+                     @Nullable java.util.function.Consumer<String> onPartial) {
+        this(system, user, kind, maxOutputTokens, timeout, model, onPartial, 0);
     }
 
     public enum Kind { COMMIT_MESSAGE, REVIEW, FIX, COMPLETION }
@@ -62,7 +69,17 @@ public record AiRequest(@NotNull String system,
     }
 
     public @NotNull AiRequest withTimeout(@NotNull Duration newTimeout) {
-        return new AiRequest(system, user, kind, maxOutputTokens, newTimeout, model, onPartial);
+        return new AiRequest(system, user, kind, maxOutputTokens, newTimeout, model, onPartial, stableUserChars);
+    }
+
+    /**
+     * The same request, marking the first {@code chars} of {@link #user()} as stable across requests
+     * (context that repeats while the user types). Providers with explicit prompt caching cache up to
+     * there; others ignore it (their caching is automatic prefix matching).
+     */
+    public @NotNull AiRequest withStableUserChars(int chars) {
+        int n = Math.max(0, Math.min(chars, user.length()));
+        return new AiRequest(system, user, kind, maxOutputTokens, timeout, model, onPartial, n);
     }
 
     /**
@@ -70,7 +87,7 @@ public record AiRequest(@NotNull String system,
      * (providers that can stream call it; others never do). Called on a background thread.
      */
     public @NotNull AiRequest withPartial(@Nullable java.util.function.Consumer<String> listener) {
-        return new AiRequest(system, user, kind, maxOutputTokens, timeout, model, listener);
+        return new AiRequest(system, user, kind, maxOutputTokens, timeout, model, listener, stableUserChars);
     }
 
     /** The per-request model when set, otherwise the provider's configured {@code fallback}. */

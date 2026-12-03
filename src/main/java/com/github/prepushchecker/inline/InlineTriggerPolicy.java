@@ -21,6 +21,23 @@ public final class InlineTriggerPolicy {
     private InlineTriggerPolicy() {
     }
 
+    /** Shortest wait before a request, whatever the setting. */
+    static final int MIN_DEBOUNCE_MS = 75;
+
+    /**
+     * The wait before asking, given the character before the caret: the configured value mid-word
+     * (more letters are likely coming), less than half of it where a suggestion is most wanted
+     * (after {@code . ( { , =}, a new line, or a space at the end of a line).
+     */
+    public static int debounceMs(char before, boolean atLineEnd, int configured) {
+        boolean eager = switch (before) {
+            case '.', '(', '{', ',', '=', '\n', ':' -> true;
+            case ' ' -> atLineEnd;
+            default -> false;
+        };
+        return eager ? Math.max(MIN_DEBOUNCE_MS, configured * 2 / 5) : configured;
+    }
+
     public static boolean eligible(@NotNull EditorFacts f) {
         return f.focused() && f.caretCount() == 1 && !f.hasSelection() && f.writable()
             && !f.templateActive() && f.inProject()

@@ -64,6 +64,9 @@ public final class InlineSuggestService implements Disposable {
     private static final long IDLE_WAIT_MS = 10_000;
 
     private final InlineSuggestionCache cache = new InlineSuggestionCache();
+    /** Where the user edited last (EDT writes, request threads read); part of the prompt context. */
+    private final com.github.prepushchecker.inline.context.RecentEdits recentEdits =
+        new com.github.prepushchecker.inline.context.RecentEdits();
     private final Alarm alarm = new Alarm(Alarm.ThreadToUse.POOLED_THREAD, this);
     private final Object lock = new Object();
     private final AtomicInteger running = new AtomicInteger();
@@ -205,6 +208,7 @@ public final class InlineSuggestService implements Disposable {
         lastAnswer = null;
         lastError = null;
         cache.clear();
+        InlineContextCollector.clearMemo();
         cancelCurrent();
         for (Editor editor : EditorFactory.getInstance().getAllEditors()) InlineGhostText.dismiss(editor);
         fireStatus();
@@ -253,7 +257,7 @@ public final class InlineSuggestService implements Disposable {
 
     private boolean showCached(Editor editor, Target target) {
         int offset = editor.getCaretModel().getOffset();
-        String hit = cache.get(target.file.getPath(), prefixTail(editor.getDocument(), offset));
+        String hit = cache.get(target.file.getPath(), prefixTail(editor.getDocument(), offset), lineRest(editor.getDocument(), offset));
         if (hit != null) {
             InlineGhostText.show(editor, offset, hit);
             return true;
@@ -290,15 +294,33 @@ public final class InlineSuggestService implements Disposable {
             } finally {
                 r.scheduled = false;
             }
-        }, s.debounceMs);
+        }, debounceFor(editor, s));
     }
 
     private Request newRequest(Editor editor, Target target, InlineSuggestSettings.State s, boolean manual) {
         Document document = editor.getDocument();
         int offset = editor.getCaretModel().getOffset();
-        return new Request(editor, target.project, target.file, document,
+        Request r = new Request(editor, target.project, target.file, document,
             document.getModificationStamp(), offset, prefixTail(document, offset), copyOf(s), manual,
             ModalityState.defaultModalityState());
+        r.lineRest = lineRest(document, offset);
+        return r;
+    }
+
+    /** EDT. Shorter wait where a suggestion is most wanted (after {@code .}, {@code (}, a new line …). */
+    private static int debounceFor(Editor editor, InlineSuggestSettings.State s) {
+        Document document = editor.getDocument();
+        int offset = Math.min(editor.getCaretModel().getOffset(), document.getTextLength());
+        if (offset == 0) return s.debounceMs;
+        char before = document.getCharsSequence().charAt(offset - 1);
+        return InlineTriggerPolicy.debounceMs(before, lineRest(document, offset).isBlank(), s.debounceMs);
+    }
+
+    /** Text after {@code offset} up to the end of its line, at most 120 chars. */
+    private static String lineRest(Document document, int offset) {
+        int end = Math.max(0, Math.min(offset, document.getTextLength()));
+        int lineEnd = document.getLineEndOffset(document.getLineNumber(end));
+        return document.getCharsSequence().subSequence(end, Math.min(lineEnd, end + 120)).toString();
     }
 
     private void replaceCurrent(Request r) {
@@ -356,16 +378,59 @@ public final class InlineSuggestService implements Disposable {
     /** Pooled thread. {@code null} when there is nothing to ask (e.g. sensitive file, offset gone). */
     private @Nullable String compute(Request r) throws Exception {
         InlineSuggestSettings.State s = r.settings;
-        InlineContext ctx = InlineContextCollector.collect(r.project, r.file, r.document, r.offset, s);
+        long started = System.nanoTime();
+        InlineContext ctx = InlineContextCollector.collect(r.project, r.file, r.document, r.offset, s, recentEdits);
         if (ctx == null || r.cancelled) return null;
+        long contextMs = (System.nanoTime() - started) / 1_000_000;
         InlinePromptBuilder.Prompt prompt = InlinePromptBuilder.build(ctx, s);
         CommitMessageProvider.Id id = InlineSuggestSettings.providerOf(s);
         String model = s.model == null || s.model.isBlank() ? null : s.model.trim();
-        AiRequest request = AiRequest.completion(prompt.system(), prompt.user(), model, completionTimeout(id));
+        AiRequest request = AiRequest.completion(prompt.system(), prompt.user(), model, completionTimeout(id))
+            .withStableUserChars(prompt.stableChars())
+            .withPartial(text -> onPartial(r, ctx, text));
         Function<CommitMessageProvider.Id, CommitMessageProvider> factory = providerFactory;
         CommitMessageProvider provider = factory != null ? factory.apply(id) : CommitMessageGeneratorService.providerFor(id);
         String raw = provider.generate(request);
+        LOG.info("Inline suggestion [" + id + "]: context=" + contextMs + "ms (" + ctx.related().size() + " related, "
+            + ctx.edits().size() + " edits) prompt=" + (prompt.system().length() + prompt.user().length())
+            + " chars (" + prompt.stableChars() + " stable) total=" + (System.nanoTime() - started) / 1_000_000 + "ms");
         return InlineSuggestionCleaner.clean(raw, ctx.prefix(), ctx.suffix(), s.multiLine, s.maxLines);
+    }
+
+    /**
+     * Request thread. A streaming provider's answer so far: its complete lines are shown at once
+     * (cleaned as a final answer would be), so a multi-line suggestion starts appearing before the
+     * model has finished writing it.
+     */
+    private void onPartial(Request r, InlineContext ctx, String text) {
+        if (r.cancelled) return;
+        int nl = text.lastIndexOf('\n');
+        if (nl <= 0) return;
+        InlineSuggestSettings.State s = r.settings;
+        String cleaned = InlineSuggestionCleaner.clean(text.substring(0, nl), ctx.prefix(), ctx.suffix(),
+            s.multiLine, s.maxLines);
+        if (cleaned.isEmpty() || cleaned.equals(r.partialSent)) return;
+        r.partialSent = cleaned;
+        pendingCallbacks.incrementAndGet();
+        ApplicationManager.getApplication().invokeLater(() -> {
+            try {
+                showPartial(r, cleaned);
+            } finally {
+                pendingCallbacks.decrementAndGet();
+            }
+        }, r.modality);
+    }
+
+    /** EDT. Shows a partial answer while nothing has changed since the request was made. */
+    private void showPartial(Request r, String text) {
+        if (r.cancelled || r != current || r.finished || r.editor.isDisposed() || r.project.isDisposed()) return;
+        if (!settings().enabled) return;
+        if (r.document.getModificationStamp() != r.stamp || r.editor.getCaretModel().getOffset() != r.offset) return;
+        if (InlineGhostText.isShowing(r.editor) && r.partialShown == null) return; // e.g. a cache hit is showing
+        Target target = target(r.editor, settings());
+        if (target == null || !InlineTriggerPolicy.eligible(target.facts)) return;
+        InlineGhostText.show(r.editor, r.offset, text);
+        r.partialShown = text;
     }
 
     /**
@@ -397,6 +462,10 @@ public final class InlineSuggestService implements Disposable {
         r.finished = true;
         if (r.editor.isDisposed() || r.project.isDisposed()) return;
         fireStatus();
+        if ((error != null || text == null || text.isEmpty()) && r.partialShown != null
+                && r.partialShown.equals(InlineGhostText.current(r.editor))) {
+            InlineGhostText.dismiss(r.editor); // the streamed start of an answer that did not hold
+        }
         if (error != null) {
             onFailure(r, error);
             return;
@@ -415,9 +484,11 @@ public final class InlineSuggestService implements Disposable {
             if (r.manual && !r.editor.isDisposed()) HintManager.getInstance().showInformationHint(r.editor, "No suggestion here");
             return false;
         }
-        cache.put(r.file.getPath(), r.prefixTail, text);
+        cache.put(r.file.getPath(), r.prefixTail, r.lineRest, text);
         Answer answer = new Answer(r.document, r.offset, r.prefixTail, text);
         lastAnswer = answer;
+        // A streamed partial answer is replaced by the full one (minus anything typed through since).
+        if (r.partialShown != null && InlineGhostText.isShowing(r.editor)) InlineGhostText.dismiss(r.editor);
         if (InlineGhostText.isShowing(r.editor)) return true;  // e.g. a cache hit while it ran
         Target target = target(r.editor, settings());
         if (target == null || !InlineTriggerPolicy.eligible(target.facts)) return false;
@@ -567,7 +638,9 @@ public final class InlineSuggestService implements Disposable {
             }
             try {
                 boolean insertion = event.getOldLength() == 0 && event.getNewLength() > 0;
-                for (Editor editor : EditorFactory.getInstance().getEditors(document)) {
+                Editor[] editors = EditorFactory.getInstance().getEditors(document);
+                if (editors.length > 0) recordEdit(document, event);
+                for (Editor editor : editors) {
                     // While a completion popup is open, LookupTypedHandler types identifier characters
                     // itself and never calls TypedHandlerDelegate.charTyped; trigger from here instead.
                     if (insertion && LookupManager.getActiveLookup(editor) != null) afterLookupTyping(editor);
@@ -579,6 +652,15 @@ public final class InlineSuggestService implements Disposable {
             } finally {
                 changing = null;
             }
+        }
+
+        /** EDT, cheap: remembers the edited lines of a file shown in an editor. */
+        private void recordEdit(Document document, DocumentEvent event) {
+            VirtualFile file = FileDocumentManager.getInstance().getFile(document);
+            if (file == null) return;
+            int start = event.getOffset();
+            int end = Math.min(document.getTextLength(), start + event.getNewLength());
+            recentEdits.record(file.getUrl(), document.getLineNumber(start), document.getLineNumber(end));
         }
 
         private void afterLookupTyping(Editor editor) {
@@ -659,6 +741,12 @@ public final class InlineSuggestService implements Disposable {
         volatile boolean finished;
         /** The user typed while it ran (EDT). */
         boolean followUp;
+        /** Text after the caret up to the line end when the request was made (cache key part). */
+        String lineRest = "";
+        /** Last partial answer shown while streaming (EDT). */
+        @Nullable String partialShown;
+        /** Last partial text handed to the EDT (request thread), to skip unchanged updates. */
+        volatile @Nullable String partialSent;
 
         Request(Editor editor, Project project, VirtualFile file, Document document, long stamp,
                 int offset, String prefixTail, InlineSuggestSettings.State settings, boolean manual,

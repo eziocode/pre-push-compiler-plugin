@@ -273,7 +273,8 @@ class AiProviderConfigurable : SearchableConfigurable {
         }
         extraArgsRow = row("Extra arguments:") {
             cell(extraArgsField).columns(COLUMNS_LARGE)
-                .comment("Added to the command the plugin builds. Usually empty.")
+                .comment("Added to the command the plugin builds. Usually empty. For Codex, any extra argument "
+                    + "switches to the slower <code>codex exec</code> per request instead of the warm app-server.")
         }
         templateRow = row("Arguments:") {
             cell(templateField).columns(COLUMNS_LARGE)

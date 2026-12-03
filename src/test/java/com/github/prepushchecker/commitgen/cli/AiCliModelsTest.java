@@ -34,6 +34,22 @@ public class AiCliModelsTest extends TestCase {
         assertEquals(List.of("gpt-6.1-sol", "gpt-6-astra"), AiCliModels.parseCodexCatalogue(json));
     }
 
+    public void testCodexFastModelPicksNewestSmallTier() {
+        String json = "{\"models\":["
+            + "{\"slug\":\"gpt-6.2-sol\",\"description\":\"Fast, go-to model for coding.\",\"visibility\":\"list\",\"priority\":1},"
+            + "{\"slug\":\"gpt-6-luna\",\"description\":\"Fast and affordable model for easier tasks.\",\"visibility\":\"list\",\"priority\":8},"
+            + "{\"slug\":\"gpt-5.6-luna\",\"description\":\"Legacy fast model for simpler tasks.\",\"visibility\":\"list\",\"priority\":11},"
+            + "{\"slug\":\"gpt-reserve\",\"description\":\"Fast and affordable agentic coding model.\",\"visibility\":\"hide\",\"priority\":7}"
+            + "]}";
+        assertEquals("gpt-6-luna", AiCliModels.parseCodexFastModel(json));
+    }
+
+    public void testCodexFastModelNoneMatching() {
+        assertNull(AiCliModels.parseCodexFastModel(
+            "{\"models\":[{\"slug\":\"gpt-6.2-sol\",\"description\":\"Fast, go-to model.\",\"visibility\":\"list\"}]}"));
+        assertNull(AiCliModels.parseCodexFastModel("not json"));
+    }
+
     public void testCodexCatalogueGarbageIsEmpty() {
         assertTrue(AiCliModels.parseCodexCatalogue("not json").isEmpty());
         assertTrue(AiCliModels.parseCodexCatalogue("{}").isEmpty());
