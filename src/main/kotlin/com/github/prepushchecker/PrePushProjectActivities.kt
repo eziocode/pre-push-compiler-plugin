@@ -1,6 +1,10 @@
 package com.github.prepushchecker
 
+import com.github.prepushchecker.onboarding.OnboardingDialog
+import com.github.prepushchecker.onboarding.OnboardingState
+import com.github.prepushchecker.review.ReviewDefaultsNotice
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vcs.ProjectLevelVcsManager
 import com.intellij.openapi.startup.ProjectActivity
@@ -49,6 +53,25 @@ class PrePushProjectActivities {
             withContext(Dispatchers.IO) {
                 PrePushLocalServer.runStartup(project)
             }
+        }
+    }
+
+    /** One-time notices: the 3.5.0 review defaults, then the feature tour (once per user). */
+    class OnboardingActivity : ProjectActivity {
+        override suspend fun execute(project: Project) {
+            withContext(Dispatchers.IO) {
+                ReviewDefaultsNotice.maybeNotify(project)
+            }
+            val app = ApplicationManager.getApplication()
+            if (app.isUnitTestMode || app.isHeadlessEnvironment) return
+            val state = OnboardingState.getInstance()
+            val firstRun = state.seenRevision() == 0
+            val steps = state.claimPending()
+            if (steps.isEmpty()) return
+            // Pure UI: the tour changes no model, and waits until no modal dialog is open.
+            app.invokeLater({
+                if (project.isDisposed) state.release() else OnboardingDialog(project, steps, firstRun).show()
+            }, ModalityState.nonModal())
         }
     }
 

@@ -196,7 +196,6 @@ final class ReviewGit {
     }
 
     static final int MAX_MERGES = 20;
-    static final int MAX_OWN_COMMITS = 150;
 
     /**
      * Parents of the not-yet-pushed merge commits in {@code head}'s history that are already on a
@@ -233,28 +232,57 @@ final class ReviewGit {
      * when git failed (the caller must not narrow anything then).
      */
     static @Nullable java.util.Set<String> ownChangedFiles(@NotNull Path root, @NotNull String head) {
-        String commits = git(root, List.of("rev-list", "--first-parent", head, "--not", "--remotes"));
-        if (commits == null) return null;
+        // Two calls whatever the history length: a cap here would let merged-in code through.
+        // log shows the root commit's files (log.showRoot), so a first push keeps them.
+        String plain = git(root, List.of("log", "--first-parent", "--no-merges", "--format=", "--name-only", "-z",
+            "--no-renames", "--diff-filter=ACMR", head, "--not", "--remotes"));
+        if (plain == null) return null;
+        // --cc lists only files a merge changed relative to all its parents: conflict resolutions.
+        String merges = git(root, List.of("log", "--first-parent", "--merges", "--format=", "--cc", "--name-only",
+            "-z", head, "--not", "--remotes"));
+        if (merges == null) return null;
         java.util.Set<String> out = new java.util.HashSet<>();
-        String[] ids = commits.split("\n");
-        if (ids.length > MAX_OWN_COMMITS) return null; // one git call per commit: too slow, do not narrow
-        for (String c : ids) {
-            c = c.trim();
-            if (c.isEmpty()) continue;
-            String names;
-            String parents = git(root, List.of("rev-list", "--parents", "-n", "1", c));
-            boolean isMerge = parents != null && parents.trim().split("\\s+").length > 2;
-            if (isMerge) {
-                names = git(root, List.of("diff-tree", "--cc", "--no-commit-id", "--name-only", "-r", "-z", c));
-            } else {
-                // --root: a first commit has no parent to diff against, so its files would be dropped.
-                names = git(root, List.of("diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-z",
-                    "--no-renames", "--diff-filter=ACMR", c));
+        for (String stdout : new String[]{plain, merges}) {
+            for (String p : stdout.split("\0")) {
+                String name = p.strip();
+                if (!name.isEmpty()) out.add(name);
             }
-            if (names == null) return null;
-            for (String p : names.split("\0")) if (!p.isBlank()) out.add(p);
         }
         return out;
+    }
+
+    /**
+     * The developer's own commits in {@code head}: the first-parent chain not on any remote, merges
+     * included (their own lines are conflict resolutions). Commits a merge brought in from a second
+     * parent are not included, pushed or not. {@code null} when git failed.
+     */
+    static @Nullable java.util.Set<String> ownCommits(@NotNull Path root, @NotNull String head) {
+        String out = git(root, List.of("rev-list", "--first-parent", head, "--not", "--remotes"));
+        if (out == null) return null;
+        java.util.Set<String> ids = new java.util.HashSet<>();
+        for (String l : out.split("\n")) if (!l.isBlank()) ids.add(l.trim());
+        return ids;
+    }
+
+    private static final java.util.regex.Pattern BLAME_HEADER =
+        java.util.regex.Pattern.compile("^([0-9a-f]{40}) \\d+ (\\d+)(?: \\d+)?$");
+
+    /**
+     * Line numbers of {@code relPath} at {@code rev} last written by one of {@code own}. Blame stops
+     * at remote history, so lines older than the push belong to a boundary commit and are not own.
+     * {@code null} when git failed.
+     */
+    static @Nullable java.util.Set<Integer> ownLines(@NotNull Path root, @NotNull String rev, @NotNull String relPath,
+                                                      @NotNull java.util.Set<String> own) {
+        String out = git(root, List.of("blame", "--porcelain", rev, "--not", "--remotes", "--", relPath));
+        if (out == null) return null;
+        java.util.Set<Integer> lines = new java.util.HashSet<>();
+        for (String l : out.split("\n")) {
+            if (l.startsWith("\t")) continue;
+            java.util.regex.Matcher m = BLAME_HEADER.matcher(l);
+            if (m.matches() && own.contains(m.group(1))) lines.add(Integer.parseInt(m.group(2)));
+        }
+        return lines;
     }
 
     /** {@code true} when {@code base..head} changes only whitespace in {@code relPath}. */
@@ -342,7 +370,7 @@ final class ReviewGit {
             pb.environment().put("GIT_TERMINAL_PROMPT", "0");
             pb.environment().put("GIT_ASKPASS", "");
             pb.environment().put("SSH_ASKPASS", "");
-            ProcessExecution.Result r = args.contains("-z") || args.contains("rev-list")
+            ProcessExecution.Result r = args.contains("-z") || args.contains("rev-list") || args.contains("blame")
                 ? ProcessExecution.runWithCompleteOutput(pb, TIMEOUT) : ProcessExecution.run(pb, TIMEOUT);
             return r.isSuccess() ? r.stdout() : null;
         } catch (InterruptedException e) {

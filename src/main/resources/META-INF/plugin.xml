@@ -81,6 +81,13 @@
     ]]></description>
 
     <change-notes><![CDATA[
+        <h3>3.5.0 — Feature tour, merge-proof review, review on push by default</h3>
+        <ul>
+            <li>New feature tour for first-time users. Skip or Done hides it; it returns only when a release adds a feature. Help → Pre-Push Checker Feature Tour reopens it.</li>
+            <li>AI push review sends only lines your own commits wrote, never code brought in by a merge, even inside a file both sides changed. No more merge question before the review.</li>
+            <li>AI review defaults to On push and blocking whenever you never chose otherwise. Projects affected get a one-time notice.</li>
+            <li>Fixed a "Side effect not allowed: INVOKE_LATER" error during intention previews with inline suggestions on.</li>
+        </ul>
         <h3>3.3.0 — Local AI tools, faster AI, smarter review</h3>
         <ul>
             <li>AI settings find the AI command-line tools installed on your machine. Click Detect Local CLIs, or Add custom CLI for any other tool. Only installed tools are listed.</li>
@@ -471,6 +478,8 @@
         <applicationConfigurable parentId="prepushchecker.settings" id="prepushchecker.inline"
             instance="com.github.prepushchecker.inline.InlineSuggestConfigurable" displayName="Inline Suggestions"/>
         <applicationService serviceImplementation="com.github.prepushchecker.inline.InlineSuggestService"/>
+        <applicationService serviceImplementation="com.github.prepushchecker.onboarding.OnboardingState"/>
+        <postStartupActivity implementation="com.github.prepushchecker.PrePushProjectActivities$OnboardingActivity"/>
         <statusBarWidgetFactory id="PrePushInlineSuggest"
             implementation="com.github.prepushchecker.inline.InlineStatusBarWidgetFactory"/>
         <typedHandler implementation="com.github.prepushchecker.inline.InlineTypedHandler"/>
@@ -557,6 +566,12 @@
                 description="Pre-Push Checker: Review the checked files against the repository's review rules"
                 icon="AllIcons.Actions.ShowCode">
             <add-to-group group-id="Vcs.MessageActionGroup" anchor="after" relative-to-action="CommitMessageGenerator.Generate"/>
+        </action>
+        <action id="PrePushChecker.ShowOnboarding"
+                class="com.github.prepushchecker.onboarding.ShowOnboardingAction"
+                text="Pre-Push Checker Feature Tour"
+                description="Walk through the Pre-Push Checker features">
+            <add-to-group group-id="HelpMenu" anchor="last"/>
         </action>
     </actions>
 

@@ -18,7 +18,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 /**
- * Asks whether an on-push AI review of a large or merge-containing push should run. The push
+ * Asks whether an on-push AI review of a large push should run. The push
  * may come from a terminal, so the question has a timeout with a configurable default answer.
  */
 public final class LargePushPrompt {
@@ -27,7 +27,7 @@ public final class LargePushPrompt {
 
     /** Seam for tests. */
     public interface Asker {
-        @NotNull Answer ask(@NotNull Project project, @NotNull List<String> files, boolean mergeUnsure, int timeoutSeconds);
+        @NotNull Answer ask(@NotNull Project project, @NotNull List<String> files, int timeoutSeconds);
     }
 
     private LargePushPrompt() {}
@@ -36,7 +36,7 @@ public final class LargePushPrompt {
         return LargePushPrompt::askWithDialog;
     }
 
-    static @NotNull Answer askWithDialog(@NotNull Project project, @NotNull List<String> files, boolean mergeUnsure,
+    static @NotNull Answer askWithDialog(@NotNull Project project, @NotNull List<String> files,
                                          int timeoutSeconds) {
         CompletableFuture<Answer> result = new CompletableFuture<>();
         DialogWrapper[] holder = new DialogWrapper[1];
@@ -46,7 +46,7 @@ public final class LargePushPrompt {
                 result.complete(Answer.ABORT);
                 return;
             }
-            Dialog d = new Dialog(project, files, mergeUnsure, timeoutSeconds, result);
+            Dialog d = new Dialog(project, files, timeoutSeconds, result);
             holder[0] = d;
             AppIcon.getInstance().requestAttention(project, true);
             d.show();
@@ -68,7 +68,6 @@ public final class LargePushPrompt {
 
     private static final class Dialog extends DialogWrapper {
         private final List<String> files;
-        private final boolean mergeUnsure;
         private final int timeoutSeconds;
         private final CompletableFuture<Answer> result;
         volatile @Nullable Answer answer;
@@ -76,11 +75,10 @@ public final class LargePushPrompt {
         private int left;
         private final JLabel countdown = new JLabel();
 
-        Dialog(Project project, List<String> files, boolean mergeUnsure, int timeoutSeconds,
+        Dialog(Project project, List<String> files, int timeoutSeconds,
                CompletableFuture<Answer> result) {
             super(project, false);
             this.files = files;
-            this.mergeUnsure = mergeUnsure;
             this.timeoutSeconds = timeoutSeconds;
             this.result = result;
             this.left = timeoutSeconds;
@@ -104,10 +102,6 @@ public final class LargePushPrompt {
             JPanel p = new JPanel(new BorderLayout(0, 8));
             StringBuilder head = new StringBuilder("<html>");
             head.append("This push has <b>").append(files.size()).append(" file(s)</b> that need an AI review.");
-            if (mergeUnsure) {
-                head.append("<br>It contains a merge, and merged-in code could not be told apart from your own, "
-                    + "so it may include files you did not write.");
-            }
             head.append("<br>Reviewing many files can take several minutes.</html>");
             p.add(new JLabel(head.toString()), BorderLayout.NORTH);
             JBTextArea list = new JBTextArea(String.join("\n", files.stream().limit(15).toList())

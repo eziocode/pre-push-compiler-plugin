@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ---
 
+## [3.5.0] - 2026-12-03
+
+### Added
+
+- Feature tour for first-time users: a short step-by-step walkthrough of push checks, the Compilation Checker tool window, AI review, AI commit messages and inline suggestions. Skip or Done hides it for good for that user (all projects and machines). It comes back only when a release adds a new feature, and then shows only the new steps. Reopen it any time from **Help > Pre-Push Checker Feature Tour**.
+
+### Changed
+
+- AI push review ignores merged-in code line by line. After `git merge main` (or merging any other branch, pushed or not), only lines your own commits wrote and your conflict resolutions are sent to the AI, even inside a file both sides changed. This works for any number of commits (it used to give up above 150), and the merge question before an on-push review is gone. If git cannot tell the lines apart, the file is not reviewed and a notification says so. The setting is now called **Review only my own commits; skip changes brought in by merges** and is still on by default.
+- AI review defaults to **On push** and **Block pushes** whenever these were never chosen, not only when the box is ticked in settings. This includes projects where review was turned on automatically. Choosing On demand or unticking Block is now always kept. Projects that had review on with the old defaults get a one-time notice with a link to Code Review settings.
+
+### Fixed
+
+- `Side effect not allowed: INVOKE_LATER` error in `idea.log` when an intention preview (for example the Import class quick-fix) ran while inline suggestions were on.
+
 ## [3.4.1] - 2026-12-02
 
 ### Changed

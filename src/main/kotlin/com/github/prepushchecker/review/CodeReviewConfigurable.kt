@@ -73,24 +73,24 @@ class CodeReviewConfigurable(private val project: Project) :
                 }
             }.bind({ ReviewSettings.mode(project) }, { ReviewSettings.setMode(project, it) })
             row {
-                checkBox("Ignore changes brought in by merges")
+                checkBox("Review only my own commits; skip changes brought in by merges")
                     .bindSelected(
                         { ReviewSettings.isIgnoreMergeChanges(project) },
                         { ReviewSettings.setIgnoreMergeChanges(project, it) })
-                    .comment("After 'git merge main' (or pulling a remote branch in), only your own commits and conflict resolutions are reviewed, not the merged-in code that is already on the remote.")
+                    .comment("After 'git merge main' (or merging any other branch in), only lines your own commits wrote and your conflict resolutions are sent to the AI, even inside a file both sides changed. Merged-in code is never reviewed.")
             }
             row {
                 comment("Content that was reviewed and has not changed since is never reviewed again. Whitespace-only edits in code files are not sent to the AI.")
             }
         }.enabledIf(enabled.selected)
 
-        group("Large or Merge Pushes (On push mode)") {
+        group("Large Pushes (On push mode)") {
             row("Ask before reviewing more than") {
                 intTextField(0..100000)
                     .bindIntText({ ReviewSettings.confirmFileThreshold(project) }, { ReviewSettings.setConfirmFileThreshold(project, it) })
                     .columns(5)
                 label("files")
-            }.comment("Also asks when the push contains a merge. 0 turns off the file-count question. You choose: review, skip the review, or abort the push.")
+            }.comment("0 turns off the question. You choose: review, skip the review, or abort the push.")
             row("If nobody answers within") {
                 intTextField(5..3600)
                     .bindIntText({ ReviewSettings.confirmTimeoutSeconds(project) }, { ReviewSettings.setConfirmTimeoutSeconds(project, it) })

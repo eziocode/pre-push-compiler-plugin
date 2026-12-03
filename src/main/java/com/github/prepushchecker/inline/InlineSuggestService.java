@@ -5,6 +5,7 @@ import com.github.prepushchecker.commitgen.CommitMessageGeneratorService;
 import com.github.prepushchecker.commitgen.CommitMessageProvider;
 import com.github.prepushchecker.commitgen.SensitivePaths;
 import com.intellij.codeInsight.hint.HintManager;
+import com.intellij.codeInsight.intention.preview.IntentionPreviewUtils;
 import com.intellij.codeInsight.lookup.Lookup;
 import com.intellij.codeInsight.lookup.LookupManager;
 import com.intellij.codeInsight.lookup.LookupManagerListener;
@@ -541,6 +542,7 @@ public final class InlineSuggestService implements Disposable {
     private final class DocumentTracker implements DocumentListener {
         @Override
         public void beforeDocumentChange(@NotNull DocumentEvent event) {
+            if (IntentionPreviewUtils.isIntentionPreviewActive()) return;
             if (settings().enabled && ApplicationManager.getApplication().isDispatchThread()) {
                 changing = event.getDocument();
             }
@@ -548,6 +550,9 @@ public final class InlineSuggestService implements Disposable {
 
         @Override
         public void documentChanged(@NotNull DocumentEvent event) {
+            // An intention preview edits a non-physical copy under SideEffectGuard, which forbids
+            // invokeLater; that copy has no editor showing ghost text, so there is nothing to do.
+            if (IntentionPreviewUtils.isIntentionPreviewActive()) return;
             if (!settings().enabled) {
                 changing = null;
                 return;
@@ -555,6 +560,8 @@ public final class InlineSuggestService implements Disposable {
             Document document = event.getDocument();
             // A running request is not cancelled: its answer is checked against the new text on arrival.
             if (!ApplicationManager.getApplication().isDispatchThread()) {
+                // Background edits of editor-less documents (copies, previews): no ghost text to dismiss.
+                if (EditorFactory.getInstance().getEditors(document).length == 0) return;
                 ApplicationManager.getApplication().invokeLater(() -> dismissAll(document));
                 return;
             }

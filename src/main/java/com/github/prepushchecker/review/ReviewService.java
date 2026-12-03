@@ -167,11 +167,28 @@ public final class ReviewService {
     /** Review targets for {@code rels} as committed in {@code rev}, diffed from {@code base}. */
     @NotNull List<Target> pushTargets(@NotNull Path root, @NotNull List<String> rels, @Nullable String base,
                                       @NotNull String rev) {
+        return pushTargets(root, rels, base, rev, new ArrayList<>());
+    }
+
+    /**
+     * As {@link #pushTargets(Path, List, String, String)}. With "ignore merges" on and a merge in
+     * the push, only lines the developer's own commits wrote are sent as changes; files whose
+     * lines git could not attribute are left out and added to {@code unattributed}.
+     */
+    @NotNull List<Target> pushTargets(@NotNull Path root, @NotNull List<String> rels, @Nullable String base,
+                                      @NotNull String rev, @NotNull List<String> unattributed) {
         List<Target> out = new ArrayList<>();
         Map<String, String> blobs = ReviewGit.blobsAt(root, rev, rels);
         String from = base != null ? base : ReviewGit.upstreamBase(root);
-        List<String> merged = ReviewSettings.isIgnoreMergeChanges(project)
-            ? ReviewGit.mergedRemoteParents(root, rev) : List.of();
+        boolean ignoreMerges = ReviewSettings.isIgnoreMergeChanges(project);
+        List<String> merged = ignoreMerges ? ReviewGit.mergedRemoteParents(root, rev) : List.of();
+        boolean mergePush = ignoreMerges && ReviewGit.hasUnpushedMerge(root, rev);
+        Set<String> ownCommits = mergePush ? ReviewGit.ownCommits(root, rev) : null;
+        boolean narrow = ownCommits != null;
+        if (mergePush && ownCommits == null) {
+            unattributed.addAll(rels); // git failed: merged-in code cannot be told apart, send nothing
+            return out;
+        }
         for (String rel : rels) {
             String blob = blobs.get(rel);
             if (blob == null) continue;
@@ -189,6 +206,22 @@ public final class ReviewService {
                 if (raw.isBlank() || own.length() < raw.length()) raw = own;
             }
             if (mergedIn) continue;
+            if (narrow) {
+                Set<Integer> lines = ReviewGit.ownLines(root, rev, rel, ownCommits);
+                if (lines == null) {
+                    unattributed.add(rel);
+                    continue;
+                }
+                if (raw.isBlank()) {
+                    String content = ReviewGit.showAt(root, rev, rel);
+                    if (content == null) continue;
+                    raw = ReviewDiffFilter.asAddedFile(content);
+                }
+                raw = ReviewDiffFilter.keepOwn(raw, lines);
+                if (raw.isBlank()) continue; // only merged-in code in this file
+                out.add(new Target(root, rel, blob, ReviewPrompt.numberDiff(raw)));
+                continue;
+            }
             String diff;
             if (!raw.isBlank()) {
                 diff = ReviewPrompt.numberDiff(raw);
@@ -630,16 +663,17 @@ public final class ReviewService {
         boolean history = rels.size() <= MAX_REMOTE_LOOKUPS;
         rels.removeIf(r -> alreadyOnRemote(repo, r, blobs.get(r), base, history));
         boolean merge = ReviewGit.hasUnpushedMerge(root, rev);
-        boolean mergeNarrowed = false;
         if (!rels.isEmpty() && ReviewSettings.isIgnoreMergeChanges(project)) {
             rels.removeAll(mergedInOnly(root, rev, rels, blobs));
             if (merge) {
                 // Files only a merge brought in (any parent, pushed or not) are not the developer's code.
                 Set<String> own = ReviewGit.ownChangedFiles(root, rev);
-                if (own != null) {
-                    rels.retainAll(own);
-                    mergeNarrowed = true;
+                if (own == null) {
+                    // Strict: never review merged-in code. Git failed, so nothing can be told apart.
+                    notifySkipped(root, rels, true);
+                    return PushReview.CLEAR;
                 }
+                rels.retainAll(own);
             }
         }
         if (base != null) {
@@ -671,10 +705,8 @@ public final class ReviewService {
         ReviewGate.Decision decision = ReviewGate.decide(mode, mandatory, c.unreviewed, c.open);
         if (decision.action() == ReviewGate.Action.REVIEW_NOW) {
             int threshold = ReviewSettings.confirmFileThreshold(project);
-            // Merge question only when the user chose to ignore merges but the merged-in code could not be told apart.
-            boolean mergeUnsure = merge && ReviewSettings.isIgnoreMergeChanges(project) && !mergeNarrowed;
-            if ((threshold > 0 && decision.toReview().size() > threshold) || mergeUnsure) {
-                LargePushPrompt.Answer answer = prompt.ask(project, decision.toReview(), mergeUnsure,
+            if (threshold > 0 && decision.toReview().size() > threshold) {
+                LargePushPrompt.Answer answer = prompt.ask(project, decision.toReview(),
                     ReviewSettings.confirmTimeoutSeconds(project));
                 if (answer == LargePushPrompt.Answer.TIMEOUT) {
                     answer = switch (ReviewSettings.confirmTimeoutAction(project)) {
@@ -684,7 +716,7 @@ public final class ReviewService {
                     };
                 }
                 if (answer == LargePushPrompt.Answer.SKIP) {
-                    notifySkipped(root, decision.toReview(), merge);
+                    notifySkipped(root, decision.toReview(), false);
                     return PushReview.CLEAR;
                 }
                 if (answer != LargePushPrompt.Answer.REVIEW) {
@@ -693,7 +725,17 @@ public final class ReviewService {
                         + "(Settings > Tools > Pre-Push Checker > Code Review sets the question and its timeout)."), null);
                 }
             }
-            RunResult r = review(pushTargets(root, decision.toReview(), base, rev), indicator, budget);
+            List<String> unattributed = new ArrayList<>();
+            List<Target> targets = pushTargets(root, decision.toReview(), base, rev, unattributed);
+            if (!unattributed.isEmpty()) {
+                // Strict: merged-in code is never reviewed, and git could not tell it apart here.
+                notifySkipped(root, unattributed, true);
+                rels.removeAll(unattributed);
+            }
+            if (merge && ReviewSettings.isIgnoreMergeChanges(project)) {
+                approveMergedInOnly(root, decision.toReview(), unattributed, targets, blobs);
+            }
+            RunResult r = review(targets, indicator, budget);
             c = classify(root, rels, blobs);
             decision = ReviewGate.afterPushReview(mandatory, c.unreviewed, c.open);
             if (decision.action() == ReviewGate.Action.ALLOW && r.findings() > 0) {
@@ -803,6 +845,25 @@ public final class ReviewService {
      *
      * @return the files approved this way
      */
+    /**
+     * Records a clean review for pushed files that hold only merged-in lines: there is nothing of
+     * the developer's own to review, so a mandate must not block on them.
+     */
+    private void approveMergedInOnly(@NotNull Path root, @NotNull List<String> toReview,
+                                     @NotNull List<String> unattributed, @NotNull List<Target> targets,
+                                     @NotNull Map<String, String> blobs) {
+        Set<String> sent = new HashSet<>();
+        for (Target t : targets) sent.add(t.relPath());
+        ReviewStateStore store = ReviewStateStore.getInstance(project);
+        Path canonicalRoot = ReviewGit.canonical(root);
+        for (String rel : toReview) {
+            String blob = blobs.get(rel);
+            if (blob == null || sent.contains(rel) || unattributed.contains(rel)) continue;
+            store.record(key(canonicalRoot.resolve(rel)), blob, List.of());
+            LOG.info("AI review: " + rel + " only holds code brought in by a merge");
+        }
+    }
+
     @NotNull Set<String> approveTrivialChanges(@NotNull Path root, @NotNull Collection<String> rels,
                                                @NotNull Map<String, String> blobs) {
         ReviewStateStore store = ReviewStateStore.getInstance(project);
@@ -940,7 +1001,8 @@ public final class ReviewService {
         Notification n = NotificationGroupManager.getInstance().getNotificationGroup(NOTIFICATION_GROUP)
             .createNotification("AI review skipped",
                 "AI review was skipped for " + rels.size() + " file(s) because the push is "
-                    + (merge ? "a merge push that could not be told apart from your own changes"
+                    + (merge ? "a merge push and git could not tell your own changes apart from merged-in code "
+                                 + "(merged-in code is never reviewed)"
                               : "larger than the confirmation limit")
                     + ". The push went ahead.", NotificationType.WARNING);
         n.addAction(NotificationAction.createSimpleExpiring("Review Now", () -> {
