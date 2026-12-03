@@ -31,6 +31,10 @@ public final class ReviewSettings {
     private static final String MANDATORY = "prepushchecker.review.mandatory";
     private static final String RULE_FILE = "prepushchecker.review.ruleFile";
     private static final String IGNORE_MERGES = "prepushchecker.review.ignoreMergeChanges";
+    private static final String DEFAULTS_NOTICE = "prepushchecker.review.defaultsNoticeShown";
+
+    static final Mode DEFAULT_MODE = Mode.ON_PUSH;
+    static final boolean DEFAULT_MANDATORY = true;
 
     private static final String CONFIRM_THRESHOLD = "prepushchecker.review.confirmFileThreshold";
     private static final String CONFIRM_TIMEOUT = "prepushchecker.review.confirmTimeoutSeconds";
@@ -117,25 +121,42 @@ public final class ReviewSettings {
         }
     }
 
+    /** Default {@link Mode#ON_PUSH}: turning review on reviews on push unless the user picks otherwise. */
     public static @NotNull Mode mode(@NotNull Project project) {
-        String v = PropertiesComponent.getInstance(project).getValue(MODE, Mode.ON_DEMAND.name());
+        String v = PropertiesComponent.getInstance(project).getValue(MODE, DEFAULT_MODE.name());
         try {
             return Mode.valueOf(v);
         } catch (IllegalArgumentException e) {
-            return Mode.ON_DEMAND;
+            return DEFAULT_MODE;
         }
     }
 
+    /** Always stored, even when equal to the default, so an explicit choice survives a default change. */
     public static void setMode(@NotNull Project project, @NotNull Mode mode) {
-        PropertiesComponent.getInstance(project).setValue(MODE, mode.name(), Mode.ON_DEMAND.name());
+        PropertiesComponent.getInstance(project).setValue(MODE, mode.name());
     }
 
+    /** Default {@code true}: turning review on blocks pushes until findings are resolved. */
     public static boolean isMandatoryFallback(@NotNull Project project) {
-        return PropertiesComponent.getInstance(project).getBoolean(MANDATORY, false);
+        return PropertiesComponent.getInstance(project).getBoolean(MANDATORY, DEFAULT_MANDATORY);
     }
 
+    /** Always stored, even when equal to the default (see {@link #setMode}). */
     public static void setMandatoryFallback(@NotNull Project project, boolean mandatory) {
-        PropertiesComponent.getInstance(project).setValue(MANDATORY, mandatory, false);
+        PropertiesComponent.getInstance(project).setValue(MANDATORY, String.valueOf(mandatory));
+    }
+
+    /**
+     * {@code true} once per project when review is on but mode and mandate were never stored:
+     * before 3.5.0 "On demand" and an unticked "Block" were stored as unset, so such a project
+     * now gets the new defaults (On push, blocking) and the user should be told.
+     */
+    public static boolean claimDefaultsNotice(@NotNull Project project) {
+        PropertiesComponent props = PropertiesComponent.getInstance(project);
+        if (props.isValueSet(DEFAULTS_NOTICE)) return false;
+        boolean affected = isEnabled(project) && !props.isValueSet(MODE) && !props.isValueSet(MANDATORY);
+        props.setValue(DEFAULTS_NOTICE, true);
+        return affected;
     }
 
     /**

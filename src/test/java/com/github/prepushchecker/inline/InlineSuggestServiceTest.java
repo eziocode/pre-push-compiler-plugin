@@ -312,6 +312,30 @@ public class InlineSuggestServiceTest extends BasePlatformTestCase {
         assertFalse(InlineGhostText.isShowing(myFixture.getEditor()));
     }
 
+    /**
+     * An intention preview edits a non-physical copy on a background thread under SideEffectGuard,
+     * where invokeLater throws. The listener must not schedule anything for such a document.
+     */
+    public void testBackgroundEditUnderSideEffectGuardSchedulesNothing() throws Exception {
+        com.intellij.openapi.editor.Document copy =
+            ((com.intellij.openapi.editor.impl.EditorFactoryImpl) com.intellij.openapi.editor.EditorFactory.getInstance())
+                .createDocument("abc", false, true);
+        java.util.concurrent.atomic.AtomicReference<Throwable> failure = new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.Future<?> f = ApplicationManager.getApplication().executeOnPooledThread(() -> {
+            try {
+                com.intellij.model.SideEffectGuard.Companion.computeWithoutSideEffects(() -> {
+                    copy.insertString(0, "x");
+                    return null;
+                });
+            } catch (Throwable t) {
+                failure.set(t);
+            }
+        });
+        f.get(10, TimeUnit.SECONDS);
+        if (failure.get() != null) throw new AssertionError(failure.get());
+        assertEquals("xabc", copy.getText());
+    }
+
     public void testSensitiveFileSendsNothing() {
         myFixture.configureByText(".env", "<caret>");
         myFixture.type("KEY=");

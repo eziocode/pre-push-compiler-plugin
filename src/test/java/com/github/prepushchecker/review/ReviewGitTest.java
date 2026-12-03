@@ -268,6 +268,88 @@ public class ReviewGitTest extends TestCase {
         }
     }
 
+    /** Own and merged-in additions inside one method: only the own line is sent as a change. */
+    public void testOwnLinesSeparateMergedInHunksInOneFile() throws Exception {
+        Path remote = Files.createTempDirectory("review-remote").toRealPath();
+        try {
+            String body = "class A {\n    void a() {\n        int x = 1;\n        int y = 1;\n        int z = 1;\n    }\n}\n";
+            Files.writeString(repo.resolve("src/A.java"), body);
+            git("commit", "-qam", "base");
+            git("init", "-q", "--bare", remote.toString());
+            git("remote", "add", "origin", remote.toString());
+            git("push", "-q", "origin", "HEAD:refs/heads/main");
+            git("fetch", "-q", "origin");
+            String base = ReviewGit.resolveCommit(repo, "origin/main");
+
+            git("checkout", "-q", "-b", "feature");
+            Files.writeString(repo.resolve("src/A.java"), body.replace("int x = 1;\n", "int x = 1;\n        int mine = 1;\n"));
+            git("commit", "-qam", "mine");
+            git("checkout", "-q", "-b", "upstream", "origin/main");
+            Files.writeString(repo.resolve("src/A.java"), body.replace("int z = 1;\n", "int z = 1;\n        int theirs = 1;\n"));
+            git("commit", "-qam", "theirs");
+            git("push", "-q", "origin", "upstream:refs/heads/main");
+            git("fetch", "-q", "origin");
+            git("checkout", "-q", "feature");
+            git("merge", "-q", "--no-edit", "origin/main");
+
+            String raw = ReviewGit.diffRange(repo, base, "HEAD", "src/A.java");
+            assertTrue(raw, raw.contains("+        int theirs"));
+            java.util.Set<String> own = ReviewGit.ownCommits(repo, "HEAD");
+            assertNotNull(own);
+            java.util.Set<Integer> lines = ReviewGit.ownLines(repo, "HEAD", "src/A.java", own);
+            assertNotNull(lines);
+            assertEquals(java.util.Set.of(4), lines);
+            String kept = ReviewDiffFilter.keepOwn(raw, lines);
+            assertTrue(kept, kept.contains("+        int mine"));
+            assertFalse(kept, kept.contains("+        int theirs"));
+        } finally {
+            try (var walk = Files.walk(remote)) {
+                walk.sorted(java.util.Comparator.reverseOrder()).map(Path::toFile).forEach(File::delete);
+            }
+        }
+    }
+
+    /** A merged local branch no remote knows: its lines are not own, conflict resolutions are. */
+    public void testOwnLinesKeepConflictResolutionDropLocalMergedBranch() throws Exception {
+        git("checkout", "-q", "-b", "other");
+        Files.writeString(repo.resolve("src/C.java"), "class C {\n    int v = 1;\n    int other = 1;\n}\n");
+        git("add", ".");
+        git("commit", "-qm", "theirs");
+        git("checkout", "-q", "-b", "feature", "HEAD~1");
+        Files.writeString(repo.resolve("src/C.java"), "class C {\n    int v = 2;\n}\n");
+        git("add", ".");
+        git("commit", "-qm", "mine");
+        try { git("merge", "-q", "--no-edit", "other"); } catch (AssertionError | Exception expected) { /* conflict */ }
+        Files.writeString(repo.resolve("src/C.java"), "class C {\n    int v = 3;\n    int other = 1;\n}\n");
+        git("add", ".");
+        git("commit", "-qm", "merge other");
+
+        java.util.Set<String> own = ReviewGit.ownCommits(repo, "HEAD");
+        assertNotNull(own);
+        java.util.Set<Integer> lines = ReviewGit.ownLines(repo, "HEAD", "src/C.java", own);
+        assertNotNull(lines);
+        assertTrue(lines.toString(), lines.contains(2));   // v = 3: the conflict resolution
+        assertFalse(lines.toString(), lines.contains(3));  // other = 1: from the merged branch
+    }
+
+    /** No cap on history length: a long-running branch is still narrowed. */
+    public void testOwnChangedFilesHasNoCommitCap() throws Exception {
+        for (int i = 0; i < 160; i++) {
+            Files.writeString(repo.resolve("src/A.java"), "class A { int v = " + i + "; }\n");
+            git("commit", "-qam", "c" + i);
+        }
+        git("checkout", "-q", "-b", "side", "HEAD~160");
+        Files.writeString(repo.resolve("src/M.java"), "class M {}\n");
+        git("add", ".");
+        git("commit", "-qm", "side");
+        git("checkout", "-q", "-");
+        git("merge", "-q", "--no-edit", "side");
+        java.util.Set<String> own = ReviewGit.ownChangedFiles(repo, "HEAD");
+        assertNotNull(own);
+        assertTrue(own.toString(), own.contains("src/A.java"));
+        assertFalse(own.toString(), own.contains("src/M.java"));
+    }
+
     public void testWhitespaceOnlyChange() throws Exception {
         String base = ReviewGit.headSha(repo);
         Files.writeString(repo.resolve("src/A.java"), "class A {\n    void a() {\n            int x = 1;\n    }\n\n}\n");

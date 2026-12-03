@@ -16,6 +16,24 @@ import java.time.Duration;
 import java.util.List;
 
 public class ReviewWorkflowTest extends BasePlatformTestCase {
+    @Override
+    protected void setUp() throws Exception {
+        super.setUp();
+        // Review is off by default since 3.3.0; these tests exercise the push gate.
+        ReviewSettings.setEnabled(getProject(), true);
+    }
+
+    @Override
+    protected void tearDown() throws Exception {
+        try {
+            ReviewSettings.setEnabled(getProject(), false);
+        } catch (Throwable t) {
+            addSuppressedException(t);
+        } finally {
+            super.tearDown();
+        }
+    }
+
     public void testPreviewFormatsChangedLinesAndAppliesAsOneUndo() {
         String source = "package demo;\n\nclass Example {\n    int   untouched;\n"
             + "    void test() {\n        int n = 1;\n    }\n}\n";
@@ -154,6 +172,8 @@ public class ReviewWorkflowTest extends BasePlatformTestCase {
                 // not be sent to the AI again, and no finding may re-open.
                 Files.writeString(file, "class Example { int fixed; int more; }\n");
                 ReviewSettings.setMode(getProject(), ReviewSettings.Mode.ON_PUSH);
+                // The IDE toggle defaults to blocking; the non-mandatory case needs it off.
+                ReviewSettings.setMandatoryFallback(getProject(), mandatory);
                 var retry = service.checkPush(repo, List.of(file), null, null, null, Duration.ZERO);
                 if (mandatory) {
                     assertNull(retry.firstBlockingFindingId());
@@ -164,6 +184,7 @@ public class ReviewWorkflowTest extends BasePlatformTestCase {
                 assertFalse(store.review(file.toString()).hasOpenFindings());
             } finally {
                 ReviewSettings.setMode(getProject(), ReviewSettings.Mode.ON_DEMAND);
+                ReviewSettings.setMandatoryFallback(getProject(), true);
                 store.clear();
             }
         }
