@@ -20,6 +20,23 @@ public class InlinePromptBuilderTest {
     }
 
     @Test
+    public void stablePartComesFirstAndHeaderAndEditsAreShown() {
+        InlineContext full = new InlineContext("src/A.java", "JAVA", "int a = ", ";\n}",
+            List.of(new InlineContext.Snippet("p.B", "class B { int size(); }")),
+            "import p.B;", List.of(new InlineContext.Snippet("src/C.java:3-4", "c();")), "\t");
+        var p = InlinePromptBuilder.build(full, new InlineSuggestSettings.State());
+        String stable = p.user().substring(0, p.stableChars());
+        assertTrue(stable.contains("class B { int size(); }"));
+        assertTrue(!stable.contains("c();") && !stable.contains("<CURSOR>"));
+        assertTrue(p.user().indexOf("--- recently edited ---") < p.user().indexOf("--- current file ---"));
+        assertTrue(p.user().contains("--- current file ---\nimport p.B;\n…\nint a = <CURSOR>"));
+        assertTrue(p.system().contains("indent any new lines with tabs"));
+        // No related context: nothing stable to mark.
+        assertTrue(InlinePromptBuilder.build(new InlineContext("a", "x", "p", "s", List.of()),
+            new InlineSuggestSettings.State()).stableChars() == 0);
+    }
+
+    @Test
     public void systemPromptReflectsSettings() {
         var s = new InlineSuggestSettings.State();
         s.maxLines = 5;

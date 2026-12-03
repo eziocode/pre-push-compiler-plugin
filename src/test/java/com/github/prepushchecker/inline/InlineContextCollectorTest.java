@@ -119,6 +119,78 @@ public class InlineContextCollectorTest extends LightJavaCodeInsightFixtureTestC
         assertTrue(textOf(c, "p.Color").contains("int code()"));
     }
 
+    public void testReceiverTypeIncludesInheritedMembers() throws Exception {
+        myFixture.addFileToProject("p/Base.java", "package p;\npublic class Base { public void baseOp(int n) {} }");
+        myFixture.addFileToProject("p/Account.java", "package p;\npublic class Account extends Base { public long balance() { return 0; } }");
+        String text = "package p;\npublic class Main { void run(Account a) { a.<caret> } }";
+        InlineContext c = collectText("p/Main.java", text, defaults());
+        assertEquals("p.Account", c.related().get(0).title()); // receiver comes first
+        String account = c.related().get(0).text();
+        assertTrue(account, account.contains("long balance()"));
+        assertTrue(account, account.contains("void baseOp(int n)"));
+        assertFalse(account, account.contains("hashCode"));
+    }
+
+    public void testOnlyTheCaretScopeIsResolved() throws Exception {
+        myFixture.addFileToProject("p/Near.java", "package p;\npublic class Near { public int near() { return 1; } }");
+        myFixture.addFileToProject("p/Far.java", "package p;\npublic class Far { public int far() { return 2; } }");
+        String filler = "  void pad() { int x = 0; }\n".repeat(120); // > 3000 chars between the two methods
+        String text = "package p;\npublic class Main {\n  void farAway() { Far f = null; }\n" + filler
+            + "  void here() { Near n = null; <caret> }\n}";
+        InlineContext c = collectText("p/Main.java", text, defaults());
+        List<String> titles = c.related().stream().map(InlineContext.Snippet::title).toList();
+        assertTrue(titles.toString(), titles.contains("p.Near"));
+        assertFalse(titles.toString(), titles.contains("p.Far"));
+        assertTrue(c.header(), c.header().isEmpty() || c.header().startsWith("package p;"));
+    }
+
+    public void testTypedClassNameIsLookedUpInTheIndex() throws Exception {
+        myFixture.addFileToProject("p/svc/OrderService.java",
+            "package p.svc;\npublic class OrderService { public void place(String id) {} }");
+        String text = "package p;\npublic class Main { void run() { var s = new OrderSer<caret> } }";
+        InlineContext c = collectText("p/Main.java", text, defaults());
+        List<String> titles = c.related().stream().map(InlineContext.Snippet::title).toList();
+        assertTrue(titles.toString(), titles.contains("p.svc.OrderService"));
+        assertTrue(textOf(c, "p.svc.OrderService").contains("void place(String id)"));
+    }
+
+    public void testSimilarCodeFromARecentFile() throws Exception {
+        VirtualFile other = myFixture.addFileToProject("p/Checkout.java", "package p;\nclass Checkout {\n"
+            + "  void pay(Order order, Customer customer) {\n    orderRepository.save(order);\n"
+            + "    auditLog.record(order, customer);\n    notifier.sendReceipt(customer, order);\n  }\n}").getVirtualFile();
+        com.github.prepushchecker.inline.context.RecentFiles.getInstance(getProject()).touch(other);
+        String text = "package p;\nclass Refund {\n  void refund(Order order, Customer customer) {\n"
+            + "    orderRepository.save(order);\n    auditLog.<caret>\n  }\n}";
+        InlineContext c = collectText("p/Refund.java", text, defaults());
+        assertTrue(c.related().toString(), c.related().stream()
+            .anyMatch(s -> s.title().startsWith("p/Checkout.java:") || s.title().contains("Checkout.java:")));
+    }
+
+    public void testRecentEditsElsewhereAreIncluded() throws Exception {
+        VirtualFile other = myFixture.addFileToProject("p/Util.java",
+            "package p;\nclass Util {\n  static int twice(int x) { return 2 * x; }\n}").getVirtualFile();
+        FileDocumentManager.getInstance().getDocument(other); // loaded, as an edited file would be
+        com.github.prepushchecker.inline.context.RecentEdits edits = new com.github.prepushchecker.inline.context.RecentEdits();
+        edits.record(other.getUrl(), 2, 2);
+        String text = "package p;\nclass Main { int f() { return <caret> } }";
+        int caret = text.indexOf(CARET);
+        VirtualFile vf = myFixture.addFileToProject("p/Main.java", text.replace(CARET, "")).getVirtualFile();
+        myFixture.configureFromExistingVirtualFile(vf);
+        Document doc = FileDocumentManager.getInstance().getDocument(vf);
+        Future<InlineContext> f = ApplicationManager.getApplication().executeOnPooledThread(
+            () -> InlineContextCollector.collect(getProject(), vf, doc, caret, defaults(), edits));
+        InlineContext c = PlatformTestUtil.waitForFuture(f, 30_000);
+        assertEquals(1, c.edits().size());
+        assertTrue(c.edits().get(0).text(), c.edits().get(0).text().contains("static int twice(int x)"));
+    }
+
+    public void testFamiliesMatchAcrossJavaAndKotlin() {
+        assertTrue(InlineContextCollector.sameFamily("java", "kt"));
+        assertTrue(InlineContextCollector.sameFamily("TS", "tsx"));
+        assertFalse(InlineContextCollector.sameFamily("java", "py"));
+        assertFalse(InlineContextCollector.sameFamily(null, "py"));
+    }
+
     public void testPrivateFieldsIncluded() throws Exception {
         myFixture.addFileToProject("p/Holder.java", "package p;\npublic class Holder { private int secret; }");
         InlineContext c = collectText("p/Main.java", "package p;\npublic class Main { Holder h; <caret> }", defaults());

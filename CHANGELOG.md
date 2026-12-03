@@ -6,6 +6,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ---
 
+## [3.6.0] - 2026-12-03
+
+### Changed
+
+- Inline suggestions know much more about your project, without sending more of it. For each suggestion the plugin asks the IDE's own index what the code at the cursor needs and sends only that, within the context budget:
+  - outlines of the types and methods used in the method you are editing (not the whole file), in Java and in other languages the IDE understands, such as Kotlin;
+  - after `something.`, every method that type offers, inherited ones and library types included;
+  - project classes matching a class name you are typing, even when not imported yet;
+  - the part of a recently opened file that looks most like the code you are writing, so suggestions follow your project's own patterns;
+  - the lines you edited last in other places;
+  - the file's imports when the cursor is far below them.
+- While you type inside one method, that context is reused instead of being worked out again, and it is sent at the start of the prompt so providers can cache it. With the Anthropic API the context is marked for prompt caching.
+- Multi-line suggestions from Claude and Codex CLI appear line by line as they are written, instead of all at once at the end.
+- Suggestions come sooner after `.`, `(`, `{`, `,`, `=` and a new line; the full wait applies mid-word.
+- Suggestions keep the indentation of the line you are on, and a cached suggestion is no longer shown in a different spot with the same text before the cursor.
+- Codex CLI with no model set uses Codex's small, fast model for suggestions and commit messages, as Claude CLI uses haiku. Reviews and fixes keep Codex's default model.
+- Codex CLI gets the rules as developer instructions instead of inside the diff text, writes commit messages to a subject/body schema, skips reasoning summaries, and answers as soon as its final message is complete. Commentary Codex writes before its answer is no longer pasted into the message.
+- With Claude or Codex CLI for commit messages, the CLI is started in the background while the commit panel is open, so Generate does not wait for its start.
+- Commit messages are checked against the subject length, prefix and Conventional Commits settings. A missing prefix is added; for anything else the AI is asked once to fix the listed problems, and the better of the two messages is kept.
+- A large diff is shortened per file instead of cut at the end, so every changed file is still listed and shown in part.
+
+### Fixed
+
+- Pressing Tab while the completion popup and an inline suggestion were both showing ran the popup's Replace, which deleted the code after the cursor (`b.|gamma()` lost `gamma()`). Tab now accepts the inline suggestion and closes the popup; Enter still picks the popup item.
+- A suggestion that repeated code already after the cursor on the same line (`s.|length();` suggested `trim().length();`) left that code twice after accepting. The repeated end is now left out.
+- Codex CLI ignored the reasoning effort setting when it was picked as "Other local CLI".
+- If a Codex login cannot use the picked fast model, the request is repeated with Codex's default model, which is then used from that point on.
+
 ## [3.5.0] - 2026-12-03
 
 ### Added

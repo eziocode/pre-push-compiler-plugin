@@ -42,6 +42,13 @@ public class CodexAppServerTest extends TestCase {
         "    elif meth == 'turn/start':",
         "        send({'id': i, 'result': {'turn': {'id': 'u1', 'status': 'inProgress'}}})",
         "        if mode == 'approve': send({'id': 99, 'method': 'item/commandExecution/requestApproval', 'params': {'threadId': 't1'}})",
+        "        if mode in ('phases', 'hang'):",
+        "            send({'method': 'item/agentMessage/delta', 'params': {'threadId': 't1', 'turnId': 'u1', 'itemId': 'c', 'delta': 'Looking at the code'}})",
+        "            send({'method': 'item/completed', 'params': {'threadId': 't1', 'turnId': 'u1', 'item': {'type': 'agentMessage', 'id': 'c', 'phase': 'commentary', 'text': 'Looking at the code'}}})",
+        "            send({'method': 'item/agentMessage/delta', 'params': {'threadId': 't1', 'turnId': 'u1', 'itemId': 'f', 'delta': 'return x;'}})",
+        "            send({'method': 'item/completed', 'params': {'threadId': 't1', 'turnId': 'u1', 'item': {'type': 'agentMessage', 'id': 'f', 'phase': 'final_answer', 'text': 'return x;'}}})",
+        "            if mode == 'phases': send({'method': 'turn/completed', 'params': {'threadId': 't1', 'turn': {'id': 'u1', 'status': 'completed'}}})",
+        "            continue",
         "        if mode == 'fail':",
         "            send({'method': 'turn/completed', 'params': {'threadId': 't1', 'turn': {'id': 'u1', 'status': 'failed', 'error': {'message': 'usage limit reached'}}}})",
         "            continue",
@@ -53,12 +60,85 @@ public class CodexAppServerTest extends TestCase {
         "    elif i is not None and meth: send({'id': i, 'result': {}})");
 
     private CodexAppServer.Server fake(String mode, Path log) throws Exception {
+        return fake(mode, log, Set.of());
+    }
+
+    private CodexAppServer.Server fake(String mode, Path log, Set<String> params) throws Exception {
         Path py = dir.resolve("fake_server.py");
         Files.writeString(py, FAKE_SERVER);
         ProcessBuilder pb = new ProcessBuilder("python3", "-I", py.toString()).directory(dir.toFile());
         pb.environment().put("MODE", mode);
         pb.environment().put("LOG", log.toString());
-        return CodexAppServer.Server.open(CliChannel.start(pb), dir);
+        return CodexAppServer.Server.open(CliChannel.start(pb), dir, params);
+    }
+
+    public void testCommentaryIsNeverPartOfTheAnswer() throws Exception {
+        if (!hasPython()) return;
+        CodexAppServer.Server server = fake("phases", dir.resolve("log.jsonl"));
+        try {
+            List<String> partials = new ArrayList<>();
+            String out = server.request("Codex", "x", null, null, null, Duration.ofSeconds(20), "hint", partials::add);
+            assertEquals("return x;", out);
+            // The final message's partial text starts over instead of joining the commentary.
+            assertEquals("return x;", partials.get(partials.size() - 1));
+        } finally {
+            server.close();
+        }
+    }
+
+    public void testReturnsAtFinalAnswerWithoutWaitingForTurnEnd() throws Exception {
+        if (!hasPython()) return;
+        Path log = dir.resolve("log.jsonl");
+        CodexAppServer.Server server = fake("hang", log);
+        try {
+            long started = System.nanoTime();
+            String out = server.request("Codex", "x", null, null, null, Duration.ofSeconds(20), "hint", s -> {},
+                new CodexAppServer.TurnOptions(null, null, true));
+            assertEquals("return x;", out);
+            assertTrue(Duration.ofNanos(System.nanoTime() - started).toSeconds() < 10);
+            Thread.sleep(200); // the interrupt is written after the return
+            assertTrue(Files.readString(log).contains("turn/interrupt"));
+        } finally {
+            server.close();
+        }
+    }
+
+    public void testOptionalFieldsSentOnlyWhenAccepted() throws Exception {
+        if (!hasPython()) return;
+        CodexAppServer.TurnOptions options = new CodexAppServer.TurnOptions("RULES", "{\"type\":\"object\"}", false);
+
+        Path oldLog = dir.resolve("old.jsonl");
+        CodexAppServer.Server old = fake("ok", oldLog);
+        try {
+            old.request("Codex", "x", null, null, null, Duration.ofSeconds(20), "hint", s -> {}, options);
+        } finally {
+            old.close();
+        }
+        String oldSent = Files.readString(oldLog);
+        assertFalse(oldSent, oldSent.contains("developerInstructions"));
+        assertFalse(oldSent, oldSent.contains("outputSchema"));
+        assertFalse(oldSent, oldSent.contains("\"summary\""));
+
+        Path newLog = dir.resolve("new.jsonl");
+        CodexAppServer.Server current = fake("ok", newLog, Set.of(CodexAppServer.P_DEVELOPER_INSTRUCTIONS,
+            CodexAppServer.P_OUTPUT_SCHEMA, CodexAppServer.P_SUMMARY));
+        try {
+            current.request("Codex", "x", null, null, null, Duration.ofSeconds(20), "hint", s -> {}, options);
+        } finally {
+            current.close();
+        }
+        String sent = Files.readString(newLog);
+        assertTrue(sent, sent.contains("\"developerInstructions\":\"RULES\""));
+        assertTrue(sent, sent.contains("\"outputSchema\":{\"type\":\"object\"}"));
+        assertTrue(sent, sent.contains("\"summary\":\"none\""));
+    }
+
+    public void testParsesOptionalParamsFromSchema() {
+        assertEquals(Set.of(CodexAppServer.P_DEVELOPER_INSTRUCTIONS, CodexAppServer.P_OUTPUT_SCHEMA, CodexAppServer.P_SUMMARY),
+            CodexAppServer.parseParams(
+                "{\"properties\":{\"developerInstructions\":{},\"model\":{}}}",
+                "{\"properties\":{\"outputSchema\":{},\"summary\":{},\"input\":{}}}"));
+        assertEquals(Set.of(), CodexAppServer.parseParams("{\"properties\":{\"model\":{}}}", "not json"));
     }
 
     private static boolean hasPython() {

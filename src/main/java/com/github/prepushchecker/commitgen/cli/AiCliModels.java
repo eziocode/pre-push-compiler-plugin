@@ -124,6 +124,106 @@ public final class AiCliModels {
         return CODEX_STATIC;
     }
 
+    /** Per binary (path + mtime): the fast model slug, or "" when the catalogue has none. */
+    private static final java.util.Map<String, String> CODEX_FAST = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.Set<String> CODEX_FAST_PENDING = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /**
+     * The Codex model to use for short interactive requests when the user set none, or {@code null}
+     * (Codex default) while it is still unknown. Never blocks: the first call starts reading
+     * {@code codex debug models} on a pooled thread and later calls get the answer.
+     */
+    public static @Nullable String codexFastModelCached(@NotNull String path) {
+        String key = stamp(path);
+        String known = CODEX_FAST.get(key);
+        if (known != null) return known.isEmpty() ? null : known;
+        if (CODEX_FAST_PENDING.add(key)) {
+            com.intellij.util.concurrency.AppExecutorUtil.getAppExecutorService().execute(() -> {
+                try {
+                    CODEX_FAST.put(key, resolveCodexFastModel(path));
+                } finally {
+                    CODEX_FAST_PENDING.remove(key);
+                }
+            });
+        }
+        return null;
+    }
+
+    /** Blocking form of {@link #codexFastModelCached}; for prewarm threads. */
+    public static @Nullable String codexFastModel(@NotNull String path) {
+        String slug = CODEX_FAST.computeIfAbsent(stamp(path), k -> resolveCodexFastModel(path));
+        return slug.isEmpty() ? null : slug;
+    }
+
+    /** The login refused the picked fast model: use Codex's default for this binary from now on. */
+    public static void rejectCodexFastModel(@NotNull String path) {
+        CODEX_FAST.put(stamp(path), "");
+    }
+
+    /** Forgets the cached fast model (after "Detect Local CLIs" or a sign-in change). */
+    public static void clearCodexFastModel() {
+        CODEX_FAST.clear();
+    }
+
+    private static @NotNull String resolveCodexFastModel(@NotNull String path) {
+        try {
+            String slug = parseCodexFastModel(runForOutput(path, List.of("debug", "models")));
+            return slug == null ? "" : slug;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return "";
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private static final Pattern FAST_DESCRIPTION =
+        Pattern.compile("(?i)\\bfast\\b.*\\b(affordable|easier|simpler|lightweight)\\b");
+
+    /**
+     * The small, fast tier of {@code codex debug models}: a listed, usable, non-deprecated model whose
+     * slug ends in {@code -luna} or whose description reads "fast and affordable" / "easier tasks";
+     * the lowest {@code priority} (newest) wins. {@code null} when none matches.
+     */
+    static @Nullable String parseCodexFastModel(@NotNull String json) {
+        JsonObject root = parseObject(json);
+        if (root == null || !root.has("models") || !root.get("models").isJsonArray()) return null;
+        String best = null;
+        int bestPriority = Integer.MAX_VALUE;
+        for (JsonElement e : root.getAsJsonArray("models")) {
+            if (!e.isJsonObject()) continue;
+            JsonObject m = e.getAsJsonObject();
+            String slug = str(m, "slug");
+            if (slug == null) continue;
+            String visibility = str(m, "visibility");
+            if (visibility != null && !visibility.equals("list")) continue;
+            if (m.has("supported_in_api") && m.get("supported_in_api").isJsonPrimitive()
+                    && !m.get("supported_in_api").getAsBoolean()) continue;
+            if (m.has("deprecation") && !m.get("deprecation").isJsonNull()) continue;
+            String description = str(m, "description");
+            boolean fast = slug.endsWith("-luna") || slug.endsWith("-mini")
+                || description != null && FAST_DESCRIPTION.matcher(description).find();
+            if (!fast) continue;
+            int priority = m.has("priority") && m.get("priority").isJsonPrimitive()
+                ? m.get("priority").getAsInt() : Integer.MAX_VALUE - 1;
+            if (priority < bestPriority) {
+                best = slug;
+                bestPriority = priority;
+            }
+        }
+        return best;
+    }
+
+    /** Path plus modification time, so an upgraded binary is read again. */
+    private static @NotNull String stamp(@NotNull String path) {
+        try {
+            Path real = Path.of(path).toRealPath();
+            return real + "@" + Files.getLastModifiedTime(real).toMillis();
+        } catch (Exception e) {
+            return path;
+        }
+    }
+
     // ── GitHub Copilot (via gh token) ─────────────────────────────────────────
 
     private static @NotNull List<String> copilotModels(@Nullable String ghPath) throws Exception {

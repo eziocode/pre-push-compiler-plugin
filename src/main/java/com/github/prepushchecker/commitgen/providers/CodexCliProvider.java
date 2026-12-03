@@ -6,6 +6,7 @@ import com.github.prepushchecker.commitgen.CliPathResolver;
 import com.github.prepushchecker.commitgen.CommitMessageProvider;
 import com.github.prepushchecker.commitgen.CommitMessageSettings;
 import com.github.prepushchecker.commitgen.cli.AiCliCommand;
+import com.github.prepushchecker.commitgen.cli.AiCliModels;
 import com.github.prepushchecker.commitgen.cli.AiCliRunner;
 import com.github.prepushchecker.commitgen.cli.CliCapabilities;
 import com.github.prepushchecker.commitgen.cli.CodexAppServer;
@@ -79,7 +80,35 @@ public final class CodexCliProvider implements CommitMessageProvider {
         }
 
         Map<String, String> env = env(cfg);
+        // Blank model: the catalogue's small tier for completions and commit messages (Claude's
+        // counterpart is haiku). Never blocks; unknown on the very first call, then cached.
+        String resolved = AiCliCommand.codexModelFor(request, model, AiCliModels.codexFastModelCached(path));
+        boolean autoPicked = resolved != null && (model == null || model.isBlank());
+        try {
+            return runWith(label, request, path, env, resolved, extraArgs, effort, cfg, resolveStarted);
+        } catch (RuntimeException e) {
+            if (!autoPicked || !modelUnsupported(e)) throw e;
+            // The login cannot use the picked fast model: forget it and use Codex's default from now on.
+            AiCliModels.rejectCodexFastModel(path);
+            return runWith(label, request, path, env, null, extraArgs, effort, cfg, resolveStarted);
+        }
+    }
 
+    /** {@code true} when {@code e} (or a cause) is Codex refusing the model for this login. */
+    static boolean modelUnsupported(@NotNull Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            String m = String.valueOf(t.getMessage()).toLowerCase(java.util.Locale.ROOT);
+            if (m.contains("model") && (m.contains("not supported") || m.contains("not available")
+                || m.contains("does not exist"))) return true;
+            if (t.getCause() == t) break;
+        }
+        return false;
+    }
+
+    private static @NotNull String runWith(@NotNull String label, @NotNull AiRequest request, @NotNull String path,
+                                           @NotNull Map<String, String> env, @Nullable String model,
+                                           @Nullable String extraArgs, @Nullable String effort,
+                                           @NotNull CommitMessageSettings cfg, long resolveStarted) throws Exception {
         if (extraArgs == null || extraArgs.isBlank()) {
             // Persistent app-server: no process start or session setup per request (extra args only
             // apply to `codex exec`, so a user who set them keeps the exec path).
@@ -87,13 +116,28 @@ public final class CodexCliProvider implements CommitMessageProvider {
             String tier = fastTier(request, cfg.settings()) ? FAST_TIER : null;
             String out;
             try {
-                out = CodexAppServer.run(label, path, env,
-                    AiCliCommand.combinePrompt(request.system(), request.user(), request),
-                    model, effectiveEffort, tier, request.timeout(), AUTH_HINT, request.onPartial());
+                boolean split = CodexAppServer.acceptsDeveloperInstructions(path);
+                String prompt = split ? request.user().strip()
+                    : AiCliCommand.combinePrompt(request.system(), request.user(), request);
+                boolean commit = request.kind() == AiRequest.Kind.COMMIT_MESSAGE;
+                CodexAppServer.TurnOptions options = new CodexAppServer.TurnOptions(
+                    split ? AiCliCommand.instructions(request.system(), request) : null,
+                    commit ? CommitMessageSchema.JSON_SCHEMA : null,
+                    commit || request.kind() == AiRequest.Kind.COMPLETION);
+                java.util.function.Consumer<String> partial = request.onPartial();
+                if (commit && partial != null) {
+                    java.util.function.Consumer<String> raw = partial;
+                    partial = text -> raw.accept(CommitMessageSchema.partialText(text));
+                }
+                out = CodexAppServer.run(label, path, env, prompt,
+                    model, effectiveEffort, tier, request.timeout(), AUTH_HINT, partial, options);
             } catch (RuntimeException e) {
                 throw modelHint(label, model, e);
             }
-            if (out != null) return AiCliRunner.finish(label, out, AUTH_HINT, request);
+            if (out != null) {
+                if (request.kind() == AiRequest.Kind.COMMIT_MESSAGE) out = CommitMessageSchema.toText(out);
+                return AiCliRunner.finish(label, out, AUTH_HINT, request);
+            }
         }
 
         Path workDir = AiCliRunner.createWorkDir();
@@ -148,13 +192,18 @@ public final class CodexCliProvider implements CommitMessageProvider {
         return env;
     }
 
-    /** Starts the app-server in the background so the first suggestion does not pay its start. */
+    /**
+     * Starts the app-server in the background so the first suggestion or commit message does not pay
+     * its start, its capability probes or the slower first turn. Also resolves the fast model.
+     */
     public static void prewarm() {
         CommitMessageSettings cfg = CommitMessageSettings.getInstance();
         CommitMessageSettings.State s = cfg.settings();
-        if (s.codexExtraArgs != null && !s.codexExtraArgs.isBlank()) return;
         String path = CliPathResolver.resolveOrNull(s.codexCliPath, CLI_NAME);
-        if (path != null) CodexAppServer.prewarm(path, env(cfg), s.codexFastTier ? FAST_TIER : null);
+        if (path == null) return;
+        AiCliModels.codexFastModelCached(path);
+        if (s.codexExtraArgs != null && !s.codexExtraArgs.isBlank()) return;
+        CodexAppServer.prewarm(path, env(cfg), s.codexFastTier ? FAST_TIER : null);
     }
 
     @Override

@@ -88,8 +88,7 @@ public final class CommitMessageGeneratorService {
         java.util.concurrent.CompletableFuture<String> mine = new java.util.concurrent.CompletableFuture<>();
         boolean registered = CommitMessageCache.startRunning(key, mine);
         try {
-            AiRequest request = AiRequest.commitMessage(prompt.system(), prompt.user()).withPartial(onPartial);
-            String message = AiOutputSanitizer.cleanOrThrow(resolveProvider().generate(request));
+            String message = generateValid(resolveProvider(), prompt, onPartial);
             if (registered) mine.complete(message); else CommitMessageCache.put(key, message);
             LOG.info("Commit message generated: prompt " + promptMs + " ms, total "
                 + (System.nanoTime() - started) / 1_000_000 + " ms");
@@ -116,8 +115,7 @@ public final class CommitMessageGeneratorService {
         if (!CommitMessageCache.startRunning(key, mine)) return false;
         try {
             String message = com.github.prepushchecker.commitgen.cli.AiCallScheduler.inBackground(() ->
-                AiOutputSanitizer.cleanOrThrow(resolveProvider().generate(
-                    AiRequest.commitMessage(prompt.system(), prompt.user()))));
+                generateValid(resolveProvider(), prompt, null));
             mine.complete(message);
             LOG.info("Commit message generated ahead of time");
             return true;
@@ -125,6 +123,35 @@ public final class CommitMessageGeneratorService {
             mine.completeExceptionally(t);
             throw t instanceof Exception e ? e : new RuntimeException(t);
         }
+    }
+
+    /**
+     * Generates, fixes what needs no judgement (a missing prefix), and when the message still breaks a
+     * checkable rule asks once more with the breaks listed. Returns whichever answer breaks fewer
+     * rules: the user always gets a message, never an error for a rule miss.
+     */
+    static @NotNull String generateValid(@NotNull CommitMessageProvider provider,
+                                         @NotNull CommitMessagePromptBuilder.Prompt prompt,
+                                         @org.jetbrains.annotations.Nullable java.util.function.Consumer<String> onPartial)
+            throws Exception {
+        CommitMessageValidator.Rules rules = prompt.rules();
+        AiRequest request = AiRequest.commitMessage(prompt.system(), prompt.user()).withPartial(onPartial);
+        String first = CommitMessageValidator.autoFix(AiOutputSanitizer.cleanOrThrow(provider.generate(request)), rules);
+        List<String> broken = CommitMessageValidator.violations(first, rules);
+        if (broken.isEmpty()) return first;
+        LOG.info("Commit message breaks " + broken.size() + " rule(s), asking for a fix: " + broken);
+        try {
+            AiRequest repair = AiRequest.commitMessage(prompt.system(),
+                CommitMessageValidator.repairPrompt(prompt.user(), first, broken)).withPartial(onPartial);
+            String second = CommitMessageValidator.autoFix(AiOutputSanitizer.cleanOrThrow(provider.generate(repair)), rules);
+            List<String> stillBroken = CommitMessageValidator.violations(second, rules);
+            if (stillBroken.size() <= broken.size()) return second;
+        } catch (com.intellij.openapi.progress.ProcessCanceledException | InterruptedException e) {
+            throw e;
+        } catch (Exception e) {
+            LOG.info("Commit message repair failed, keeping the first answer: " + e.getMessage());
+        }
+        return first;
     }
 
     private static @org.jetbrains.annotations.Nullable String awaitQuietly(

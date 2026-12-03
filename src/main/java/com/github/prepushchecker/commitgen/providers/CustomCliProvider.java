@@ -42,7 +42,8 @@ public final class CustomCliProvider implements CommitMessageProvider {
 
         if (known != null && !known.isCustom()) {
             return switch (known) {
-                case CODEX -> CodexCliProvider.run(label, request, s.customCliPath, request.modelOr(s.customCliModel), "");
+                case CODEX -> CodexCliProvider.run(label, request, s.customCliPath, request.modelOr(s.customCliModel), "",
+                    AiCliCommand.effortFor(request, s.codexEffort));
                 case CLAUDE -> ClaudeCliProvider.run(label, request, s.customCliPath, request.modelOr(s.customCliModel), "");
                 case LLM -> LlmCliProvider.run(label, request, s.customCliPath, request.modelOr(s.customCliModel));
                 case GH -> GhCopilotProvider.run(request, s.customCliPath, request.modelOr(s.customCliModel));
