@@ -64,6 +64,12 @@ public final class CustomCliProvider implements CommitMessageProvider {
 
         String template = effectiveTemplate(s.customCliArgs, known);
         String prompt = AiCliCommand.combinePrompt(request.system(), request.user(), request);
+        boolean asArgument = AiCliCommand.usesPromptArg(template);
+        if (asArgument && prompt.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > maxArgumentBytes()) {
+            throw new IllegalStateException(label + ": the prompt is too long for a command line argument on this system."
+                + "\nUse an arguments template without {prompt} if the CLI reads stdin, or send fewer files.\n("
+                + CommitMessageSettings.SETTINGS_PATH + " → Local CLI → Advanced)");
+        }
         List<String> cmd = AiCliCommand.fromTemplate(path, template, request.modelOr(s.customCliModel), prompt);
         java.util.List<String> lean = AiCliCommand.leanTemplateFlags(known, known == null
             ? com.github.prepushchecker.commitgen.cli.CliCapabilities.UNKNOWN
@@ -73,7 +79,7 @@ public final class CustomCliProvider implements CommitMessageProvider {
             cmd.addAll(1, lean);
         }
         AiCliRunner.noteResolve(resolveStarted);
-        String stdin = AiCliCommand.usesPromptArg(template) ? null : prompt;
+        String stdin = asArgument ? null : prompt;
 
         Path workDir = AiCliRunner.createWorkDir();
         try {
@@ -111,6 +117,22 @@ public final class CustomCliProvider implements CommitMessageProvider {
         String m = message.toLowerCase(Locale.ROOT);
         return m.contains("not a terminal") || m.contains("not a tty")
             || m.contains("inappropriate ioctl") || m.contains("raw mode is not supported");
+    }
+
+    /** Longest single argument: the whole command line on Windows, one argument on Linux; macOS allows more. */
+    static int maxArgumentBytes() {
+        if (com.intellij.openapi.util.SystemInfoRt.isWindows) return 30_000;
+        return com.intellij.openapi.util.SystemInfoRt.isMac ? 700_000 : 130_000;
+    }
+
+    @Override
+    public int maxPromptChars() {
+        CommitMessageSettings.State s = CommitMessageSettings.getInstance().settings();
+        AiCli known = AiCli.byBinary(binaryName(s));
+        boolean template = known == null || known.isCustom();
+        // Room for the reply rule and for characters that take more than one byte.
+        return template && AiCliCommand.usesPromptArg(effectiveTemplate(s.customCliArgs, known))
+            ? maxArgumentBytes() * 9 / 10 : Integer.MAX_VALUE;
     }
 
     @Override

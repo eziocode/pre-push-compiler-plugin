@@ -77,7 +77,7 @@ class CodeReviewConfigurable(private val project: Project) :
                     .bindSelected(
                         { ReviewSettings.isIgnoreMergeChanges(project) },
                         { ReviewSettings.setIgnoreMergeChanges(project, it) })
-                    .comment("After 'git merge main' (or merging any other branch in), only lines your own commits wrote and your conflict resolutions are sent to the AI, even inside a file both sides changed. Merged-in code is never reviewed.")
+                    .comment("After 'git merge main' (or merging any other branch in), only lines your own commits wrote and your conflict resolutions are sent to the AI, even inside a file both sides changed. This also applies before the merge is committed. Merged-in code is never reviewed.")
             }
             row {
                 comment("Content that was reviewed and has not changed since is never reviewed again. Whitespace-only edits in code files are not sent to the AI.")

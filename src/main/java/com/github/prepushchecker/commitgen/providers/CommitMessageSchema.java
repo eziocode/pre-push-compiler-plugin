@@ -12,12 +12,23 @@ import org.jetbrains.annotations.NotNull;
  */
 final class CommitMessageSchema {
 
-    /** Strict-mode compatible: every property required, no extra ones. {@code body} may be empty. */
+    /**
+     * Strict-mode compatible: every property required, no extra ones. What goes into the body is the
+     * prompt's business ({@code CommitMessagePromptBuilder.MESSAGE_FORMAT}); a second rule here would
+     * override it for this one provider.
+     */
     static final String JSON_SCHEMA = "{\"type\":\"object\",\"properties\":{"
-        + "\"subject\":{\"type\":\"string\",\"description\":\"The commit subject line\"},"
-        + "\"body\":{\"type\":\"string\",\"description\":\"Usually the empty string. Write a body only when the "
-        + "rules ask for one or the subject alone cannot explain the change.\"}},"
+        + "\"subject\":{\"type\":\"string\",\"description\":\"The summary line\"},"
+        + "\"body\":{\"type\":\"string\",\"description\":\"The body the instructions ask for, without the summary "
+        + "line. Empty only when the project's own rules ask for a message without a body.\"}},"
         + "\"required\":[\"subject\",\"body\"],\"additionalProperties\":false}";
+
+    /** The findings list of a review, as {@code ReviewPrompt.reviewSystemPrompt} describes it. */
+    static final String REVIEW_SCHEMA = "{\"type\":\"object\",\"properties\":{\"findings\":{\"type\":\"array\",\"items\":{"
+        + "\"type\":\"object\",\"properties\":{\"file\":{\"type\":\"string\"},\"line\":{\"type\":\"integer\"},"
+        + "\"rule\":{\"type\":\"string\"},\"message\":{\"type\":\"string\"},\"suggestion\":{\"type\":\"string\"}},"
+        + "\"required\":[\"file\",\"line\",\"rule\",\"message\",\"suggestion\"],\"additionalProperties\":false}}},"
+        + "\"required\":[\"findings\"],\"additionalProperties\":false}";
 
     private CommitMessageSchema() {}
 

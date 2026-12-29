@@ -1,14 +1,24 @@
 package com.github.prepushchecker
 
+import com.github.prepushchecker.notifications.NotificationTimingSettings
+import com.github.prepushchecker.notifications.PluginNotifications.Category
 import com.github.prepushchecker.stats.SharedStats
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.options.BoundSearchableConfigurable
+import com.intellij.openapi.options.ConfigurationException
 import com.intellij.openapi.project.Project
+import com.intellij.ui.components.JBCheckBox
+import com.intellij.ui.components.JBTextField
 import com.intellij.ui.dsl.builder.Align
+import com.intellij.ui.dsl.builder.DEFAULT_COMMENT_WIDTH
+import com.intellij.ui.dsl.builder.Panel
 import com.intellij.ui.dsl.builder.bind
+import com.intellij.ui.dsl.builder.bindIntText
 import com.intellij.ui.dsl.builder.bindSelected
+import com.intellij.ui.dsl.builder.columns
 import com.intellij.ui.dsl.builder.panel
 import com.intellij.ui.dsl.builder.selected
+import com.intellij.ui.layout.not
 
 /**
  * Settings → Tools → Pre-Push Checker: what the push check does. The AI pages are children of
@@ -43,6 +53,55 @@ class PrePushGeneralConfigurable(private val project: Project) :
             ApplicationManager.getApplication().invokeLater({
                 if (!project.isDisposed && field === hookPaths) field.text = text
             }, com.intellij.openapi.application.ModalityState.any())
+        }
+    }
+
+    private val delayFields = mutableMapOf<Category, JBTextField>()
+    private val keepBoxes = mutableMapOf<Category, JBCheckBox>()
+
+    private fun Panel.notificationsGroup() = group("Notifications") {
+        val timing = NotificationTimingSettings.getInstance()
+        for (category in Category.values()) {
+            row(categoryLabel(category)) {
+                val seconds = intTextField(NotificationTimingSettings.MIN_SECONDS..NotificationTimingSettings.MAX_SECONDS)
+                    .columns(4)
+                    .bindIntText(
+                        { timing.state.seconds(category) },
+                        { timing.state.set(category, it, timing.state.keep(category)) })
+                    .applyToComponent { name = "prepushchecker.notifications.${category.name}" }
+                label("seconds")
+                val keep = checkBox("Keep until dismissed")
+                    .bindSelected(
+                        { timing.state.keep(category) },
+                        { timing.state.set(category, timing.state.seconds(category), it) })
+                seconds.enabledIf(keep.selected.not())
+                delayFields[category] = seconds.component
+                keepBoxes[category] = keep.component
+            }
+        }
+        row {
+            link("Reset to defaults") { resetNotificationDefaults() }
+        }
+        row {
+            comment("Notifications with a button always stay until dismissed. Hidden ones remain in the Notifications " +
+                "tool window. The time runs only while the IDE is active and the pointer is not over the message. " +
+                "Popups turned off in Appearance & Behavior | Notifications stay off.", DEFAULT_COMMENT_WIDTH)
+        }
+    }
+
+    private fun categoryLabel(category: Category) = when (category) {
+        Category.SUCCESS -> "Success and confirmations:"
+        Category.INFORMATION -> "Information:"
+        Category.WARNING -> "Warnings:"
+        Category.ERROR -> "Errors:"
+    }
+
+    /** Puts the default timing into the controls; Apply stores it, as for every other control. */
+    fun resetNotificationDefaults() {
+        val defaults = NotificationTimingSettings.State()
+        for (category in Category.values()) {
+            delayFields[category]?.text = defaults.seconds(category).toString()
+            keepBoxes[category]?.isSelected = defaults.keep(category)
         }
     }
 
@@ -117,6 +176,8 @@ class PrePushGeneralConfigurable(private val project: Project) :
             }.enabledIf(copy.selected)
         }
 
+        notificationsGroup()
+
         group("Ignored Files") {
             row {
                 comment("Checked files still compile, but their errors do not block pushes. Changes here are saved immediately.")
@@ -145,7 +206,25 @@ class PrePushGeneralConfigurable(private val project: Project) :
         refreshHookPaths()
     }
 
+    /** The number fields mark a bad value but Apply would still go through: stop it here. */
+    @Throws(ConfigurationException::class)
+    private fun checkNotificationDelays() {
+        val range = NotificationTimingSettings.MIN_SECONDS..NotificationTimingSettings.MAX_SECONDS
+        for ((category, field) in delayFields) {
+            if ((field.text.trim().toIntOrNull() ?: -1) in range) continue
+            if (keepBoxes[category]?.isSelected == true) {
+                // Not used while the message is kept: put the stored value back.
+                field.text = NotificationTimingSettings.getInstance().state.seconds(category).toString()
+                continue
+            }
+            throw ConfigurationException("Enter a whole number of seconds from ${range.first} to ${range.last}.",
+                "Notifications: " + categoryLabel(category).removeSuffix(":"))
+        }
+    }
+
+    @Throws(ConfigurationException::class)
     override fun apply() {
+        checkNotificationDelays()
         super.apply()
         SmartBuildService.getInstance(project).settingChanged()
         ApplicationManager.getApplication().executeOnPooledThread {
@@ -156,6 +235,8 @@ class PrePushGeneralConfigurable(private val project: Project) :
     override fun disposeUIResources() {
         hookPaths = null
         ignoredFiles = null
+        delayFields.clear()
+        keepBoxes.clear()
         super.disposeUIResources()
     }
 }

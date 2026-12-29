@@ -16,8 +16,6 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Objects;
-import java.util.stream.Collectors;
 
 /**
  * Assembles the system prompt (rules) and user prompt (git diff) that are
@@ -27,15 +25,31 @@ import java.util.stream.Collectors;
  * Uses IntelliJ's {@link GitRepositoryManager} to enumerate <em>all</em> git
  * repositories in the project (handles multi-root projects, submodules, and
  * repos whose root differs from {@code project.getBasePath()}). For each repo:
- * <ol>
- *   <li>Tries {@code git diff --cached} (staged changes).</li>
- *   <li>Falls back to {@code git diff HEAD} if the staged diff is empty.</li>
- * </ol>
+ * <ul>
+ *   <li>Files checked in the commit panel: what the commit will contain, i.e. their whole change
+ *       against HEAD, staged or not (only the staged part when the IDE commits from the staging area).</li>
+ *   <li>No selection: the staged changes, or all local changes when nothing is staged.</li>
+ * </ul>
  * Results from all repos are concatenated.
  */
 final class CommitMessagePromptBuilder {
 
-    private static final int MAX_DIFF_CHARS = 16_000;
+    static final int MAX_DIFF_CHARS = 40_000;
+
+    /** The format every provider is asked for; {@link CommitMessageValidator} checks that the body is there. */
+    static final String MESSAGE_FORMAT = """
+        Message format:
+        <summary line>
+        <blank line>
+        <body>
+        - The summary line says in one line what the change as a whole does.
+        - The body is required, also for a small change or a single file; one or two sentences are enough then. \
+        Say what changed and why. Take both from the diff: when it does not show the reason, describe the effect of \
+        the change instead. Never invent a reason, ticket, number or test, and do not write about the diff itself or \
+        what it leaves open.
+        - The body accounts for every file in the file list. With several files use "- " bullets; related files can \
+        share one. Do not describe files or changes that are not in the diff.
+        """;
 
     private static final List<String> DEFAULT_RULE_FILE_CANDIDATES = List.of(
         ".github/commit-instructions.md",
@@ -96,14 +110,45 @@ final class CommitMessagePromptBuilder {
         if (!newFiles.isEmpty()) {
             diffContext = diffContext == null
                 ? new DiffContext(newFiles, resolveBranchName(project), project.getBasePath())
-                : new DiffContext(diffContext.diff() + newFiles, diffContext.branchName(), diffContext.repoRoot());
+                : new DiffContext(join(diffContext.diff(), newFiles), diffContext.branchName(), diffContext.repoRoot());
         }
         if (diffContext == null || diffContext.diff().isBlank()) {
             throw new IllegalStateException(
                 "No staged or uncommitted changes found to generate a commit message from.\n"
                     + "Stage or modify at least one file, then try again.");
         }
-        return buildForDiff(project, diffContext.diff(), diffContext.branchName(), diffContext.repoRoot());
+        return buildForDiff(project, diffContext.diff(), diffContext.branchName(), diffContext.repoRoot(),
+            diffContext.repoRoot() == null ? "" : mergeNote(diffContext.repoRoot()));
+    }
+
+    /** Two diffs as one. Git output arrives trimmed, so the second header needs its line break back. */
+    static @NotNull String join(@NotNull String first, @NotNull String second) {
+        return first.isEmpty() || first.endsWith("\n") ? first + second : first + "\n" + second;
+    }
+
+    /**
+     * For a commit that completes a merge: which merge, and which files had conflicts, from the message
+     * git prepared. "" when no merge is in progress. The diff alone reads like the author wrote all of it.
+     */
+    static @NotNull String mergeNote(@NotNull String repoRoot) {
+        String paths = runGitInDir(repoRoot, "rev-parse", "--git-path", "MERGE_HEAD", "--git-path", "MERGE_MSG");
+        if (paths == null) return "";
+        String[] p = paths.split("\n");
+        Path root = Path.of(repoRoot);
+        if (p.length != 2 || !Files.isRegularFile(root.resolve(p[0].strip()))) return "";
+        String what = "";
+        List<String> conflicts = new ArrayList<>();
+        try {
+            for (String line : Files.readAllLines(root.resolve(p[1].strip()), StandardCharsets.UTF_8)) {
+                if (line.startsWith("#\t")) conflicts.add(line.substring(2).strip());
+                else if (what.isEmpty() && !line.isBlank() && !line.startsWith("#")) what = line.strip();
+            }
+        } catch (Exception ignored) {
+            // no prepared message: the merge itself is still worth stating
+        }
+        return "This commit completes a merge" + (what.isEmpty() ? "" : " (" + what + ")") + ". The diff is what the merge "
+            + "changes on the current branch: say what it brings in"
+            + (conflicts.isEmpty() ? "." : ", and how the conflicts were resolved in: " + String.join(", ", conflicts) + ".");
     }
 
     static final int MAX_NEW_FILE_CHARS = 20_000;
@@ -158,18 +203,30 @@ final class CommitMessagePromptBuilder {
                                         @NotNull String diff,
                                         @Nullable String currentBranch,
                                         @Nullable String repoRoot) {
+        return buildForDiff(project, diff, currentBranch, repoRoot, "");
+    }
+
+    static @NotNull Prompt buildForDiff(@NotNull Project project,
+                                        @NotNull String diff,
+                                        @Nullable String currentBranch,
+                                        @Nullable String repoRoot,
+                                        @NotNull String mergeNote) {
         if (diff.isBlank()) throw new IllegalArgumentException("No diff content.");
         // Every file stays listed and keeps its header and first hunks; the rules' file-type gates
         // need all of them, not just whatever fit before a head cut.
         List<String> files = parseFileNamesFromDiff(diff);
-        diff = fitDiff(diff, MAX_DIFF_CHARS);
         CommitMessageSettings.State s = CommitMessageSettings.getInstance().settings();
         String branch = normalizeBranchForPrompt(currentBranch);
+        String system = buildSystemPrompt(project, s, branch, repoRoot);
+        int room = CommitMessageGeneratorService.resolveProvider().maxPromptChars() - system.length()
+            - files.stream().mapToInt(f -> f.length() + 3).sum() - 1_000;
+        diff = fitDiff(diff, Math.max(4_000, Math.min(MAX_DIFF_CHARS, room)));
 
         StringBuilder user = new StringBuilder();
         if (branch != null && !branch.isBlank() && !branch.equals("HEAD")) {
             user.append("Current branch: ").append(branch).append("\n\n");
         }
+        if (!mergeNote.isEmpty()) user.append(mergeNote).append("\n\n");
         if (!files.isEmpty()) {
             user.append("Staged files:\n");
             files.forEach(f -> user.append("- ").append(f).append("\n"));
@@ -180,8 +237,24 @@ final class CommitMessagePromptBuilder {
         String mdRules = loadMarkdownRules(project, s.customRulesFilePath);
         boolean hasCustomRules = mdRules != null && !mdRules.isBlank();
         CommitMessageValidator.Rules rules = new CommitMessageValidator.Rules(
-            Math.max(0, s.maxSubjectLength), expandedPrefix(s, branch), s.useConventionalCommits && !hasCustomRules);
-        return new Prompt(buildSystemPrompt(project, s, branch, repoRoot), user.toString(), rules);
+            Math.max(0, s.maxSubjectLength), expandedPrefix(s, branch), s.useConventionalCommits && !hasCustomRules,
+            bodyRule(mdRules, s.extraInstructions));
+        return new Prompt(system, user.toString(), rules);
+    }
+
+    private static final java.util.regex.Pattern NO_BODY = java.util.regex.Pattern.compile(
+        "(?i)\\b(?:(?:single|one)[- ]line (?:commit |message|only)|(?:subject|summary|title)(?: line)? only"
+            + "|(?:no|without(?: an?)?|omit the|skip the) (?:commit |message )?(?:body|description))\\b");
+
+    /**
+     * Whether the message must have a body. Rules the team or user wrote win over the plugin's format:
+     * they may ask for a subject only, which only the clear wordings of {@link #NO_BODY} tell apart in
+     * code, so with rules of their own a missing body is asked for once more but never an error.
+     */
+    static @NotNull CommitMessageValidator.Body bodyRule(@Nullable String rulesFile, @Nullable String extraInstructions) {
+        String own = (rulesFile == null ? "" : rulesFile) + "\n" + (extraInstructions == null ? "" : extraInstructions);
+        if (own.isBlank()) return CommitMessageValidator.Body.REQUIRED;
+        return NO_BODY.matcher(own).find() ? CommitMessageValidator.Body.OPTIONAL : CommitMessageValidator.Body.EXPECTED;
     }
 
     /**
@@ -276,16 +349,16 @@ final class CommitMessagePromptBuilder {
                 // 1. staged changes
                 String staged = runGitInDir(root, "diff", DIFF_CONTEXT, "--cached");
                 if (staged != null && !staged.isBlank()) {
-                    combined.append(staged);
+                    append(combined, staged);
                 } else {
                     // 2. unstaged (working tree vs HEAD)
                     String unstaged = runGitInDir(root, "diff", DIFF_CONTEXT);
                     if (unstaged != null && !unstaged.isBlank()) {
-                        combined.append(unstaged);
+                        append(combined, unstaged);
                     } else {
                         // 3. last resort: HEAD diff (handles initial commit edge case)
                         String head = runGitInDir(root, "diff", DIFF_CONTEXT, "HEAD");
-                        if (head != null && !head.isBlank()) combined.append(head);
+                        if (head != null && !head.isBlank()) append(combined, head);
                     }
                 }
                 if (combined.length() > beforeLength && diffRepoRoot == null) {
@@ -315,8 +388,8 @@ final class CommitMessagePromptBuilder {
     /**
      * Collects diff scoped to the given {@code selectedChanges} (the checked files in
      * the commit panel). For each git repository, maps each change to a repo-relative
-     * path and runs {@code git diff} with those paths as operands. The staged →
-     * unstaged → HEAD fallback is preserved, just scoped to the selected paths.
+     * path and runs {@code git diff} with those paths as operands: see
+     * {@link #diffForPaths}.
      */
     @Nullable
     private static DiffContext collectDiffForChanges(@NotNull Project project,
@@ -353,45 +426,69 @@ final class CommitMessagePromptBuilder {
     private static boolean appendDiffForChanges(@NotNull StringBuilder combined,
                                                 @NotNull String root,
                                                 @NotNull List<Change> changes) {
-        List<String> paths = extractRelativePaths(root, changes);
-        if (paths.isEmpty()) return false;
+        String diff = diffForPaths(root, extractRelativePaths(root, changes),
+            git4idea.config.GitVcsApplicationSettings.getInstance().isStagingAreaEnabled());
+        if (diff.isBlank()) return false;
+        append(combined, diff);
+        return true;
+    }
 
-        // 1. staged
-        String staged = runGitInDir(root, buildArgs(List.of("diff", DIFF_CONTEXT, "--cached", "--"), paths));
-        if (staged != null && !staged.isBlank()) { combined.append(staged); return true; }
+    private static final int PATHS_PER_CALL = 200;
 
-        // 2. unstaged
-        String unstaged = runGitInDir(root, buildArgs(List.of("diff", DIFF_CONTEXT, "--"), paths));
-        if (unstaged != null && !unstaged.isBlank()) { combined.append(unstaged); return true; }
-
-        // 3. HEAD (handles initial-commit edge case)
-        String head = runGitInDir(root, buildArgs(List.of("diff", DIFF_CONTEXT, "HEAD", "--"), paths));
-        if (head != null && !head.isBlank()) {
-            combined.append(head);
-            return true;
+    /**
+     * What committing the checked files records: their change from HEAD to the file on disk, whether or not
+     * it is staged. A staged-only diff would lose the unstaged part, every file that is not staged when
+     * another one is, and shows an unmerged file as one line without content. With
+     * {@code stagingArea} on, the IDE commits the index instead, so only the staged part counts.
+     *
+     * @param changes one entry per change: its path, or both paths of a rename or move
+     */
+    static @NotNull String diffForPaths(@NotNull String root, @NotNull List<List<String>> changes, boolean stagingArea) {
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < changes.size(); i += PATHS_PER_CALL) {
+            List<String> paths = changes.subList(i, Math.min(changes.size(), i + PATHS_PER_CALL)).stream()
+                .flatMap(List::stream).distinct().toList();
+            String staged = null;
+            if (stagingArea) staged = runGitInDir(root, diffArgs(List.of("--cached", "--"), paths));
+            String diff = staged != null && !staged.isBlank() ? staged : runGitInDir(root, diffArgs(List.of("HEAD", "--"), paths));
+            // No commit yet: everything is new and only the index can be compared.
+            if (diff == null || diff.isBlank()) diff = runGitInDir(root, diffArgs(List.of("--cached", "--"), paths));
+            if (diff != null && !diff.isBlank()) append(out, diff);
         }
-        return false;
+        return out.toString();
+    }
+
+    /** {@code git diff} whose output reads the same whatever the user's git config says. */
+    private static String[] diffArgs(@NotNull List<String> what, @NotNull List<String> paths) {
+        List<String> args = new ArrayList<>(List.of("-c", "core.quotepath=off", "diff", "--no-color", "--no-ext-diff",
+            "-M", "--src-prefix=a/", "--dst-prefix=b/", DIFF_CONTEXT));
+        args.addAll(what);
+        return buildArgs(args, paths);
+    }
+
+    private static void append(@NotNull StringBuilder combined, @NotNull String diff) {
+        if (combined.length() > 0 && combined.charAt(combined.length() - 1) != '\n') combined.append('\n');
+        combined.append(diff);
     }
 
     /**
-     * Returns paths of {@code changes} that belong to the repo at {@code root},
-     * expressed relative to that root (as expected by git on the command line).
+     * Paths of {@code changes} that belong to the repo at {@code root}, relative to it. A rename gives both
+     * its paths: with the new one alone git shows a file that appeared from nowhere.
      */
-    private static @NotNull List<String> extractRelativePaths(@NotNull String root,
-                                                               @NotNull List<Change> changes) {
+    private static @NotNull List<List<String>> extractRelativePaths(@NotNull String root,
+                                                                    @NotNull List<Change> changes) {
         Path rootPath = Path.of(root);
-        return changes.stream()
-            .map(change -> {
-                ContentRevision rev = change.getAfterRevision() != null
-                    ? change.getAfterRevision()
-                    : change.getBeforeRevision();
-                if (rev == null) return null;
-                Path filePath = Path.of(rev.getFile().getPath());
-                if (!filePath.startsWith(rootPath)) return null;
-                return rootPath.relativize(filePath).toString();
-            })
-            .filter(Objects::nonNull)
-            .collect(Collectors.toList());
+        List<List<String>> out = new ArrayList<>();
+        for (Change change : changes) {
+            java.util.Set<String> paths = new java.util.LinkedHashSet<>();
+            for (ContentRevision rev : new ContentRevision[]{change.getBeforeRevision(), change.getAfterRevision()}) {
+                if (rev == null) continue;
+                Path file = Path.of(rev.getFile().getPath());
+                if (file.startsWith(rootPath)) paths.add(rootPath.relativize(file).toString().replace('\\', '/'));
+            }
+            if (!paths.isEmpty()) out.add(List.copyOf(paths));
+        }
+        return out;
     }
 
     /** Concatenates {@code prefix} and {@code suffix} into a single {@code String[]}. */
@@ -454,6 +551,11 @@ final class CommitMessagePromptBuilder {
                 sb.append(factsBlock).append("\n");
             }
         }
+
+        if (hasCustomRules || !s.extraInstructions.isBlank()) {
+            sb.append("Use this format wherever the project's rules or additional instructions do not say otherwise.\n");
+        }
+        sb.append(MESSAGE_FORMAT).append('\n');
 
         // ── Generic fallback instructions (ignored when rules file is present) ──
         if (s.useConventionalCommits && !hasCustomRules) {

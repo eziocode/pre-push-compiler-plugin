@@ -13,8 +13,20 @@ import java.util.regex.Pattern;
 /** Builds review and fix prompts and reads the JSON answers. Pure functions. */
 public final class ReviewPrompt {
 
-    /** One file to review: the path shown to the AI and its numbered diff. */
-    public record FileDiff(@NotNull String displayPath, @NotNull String numberedDiff, @NotNull List<String> resolved) {
+    /**
+     * One file to review: the path shown to the AI, its numbered diff, and as {@code context} the lines
+     * of the file the diff does not show (see {@link ReviewContext}; "" when there are none).
+     */
+    public record FileDiff(@NotNull String displayPath, @NotNull String numberedDiff, @NotNull List<String> resolved,
+                           @NotNull String context) {
+        public FileDiff(@NotNull String displayPath, @NotNull String numberedDiff, @NotNull List<String> resolved) {
+            this(displayPath, numberedDiff, resolved, "");
+        }
+
+        FileDiff withContext(@NotNull String text) {
+            return new FileDiff(displayPath, numberedDiff, resolved, text);
+        }
+
         public FileDiff(@NotNull String displayPath, @NotNull String numberedDiff) {
             this(displayPath, numberedDiff, List.of());
         }
@@ -58,6 +70,11 @@ public final class ReviewPrompt {
             summarise them.
             - Report a finding only when a change breaks one of the rules above. Do not report style \
             preferences or rules that are not listed.
+            - Below a diff you may get the rest of that file, which this change does not touch. Use it \
+            to check the changes, for example whether something is declared, listed or handled \
+            elsewhere in the file. Report a finding on the changed line that causes it, never on code \
+            the change leaves as it was.
+            - When a rule depends on code that is not shown at all, do not assume it is missing or wrong.
 
             Answer with one JSON object and nothing else:
             {"findings":[{"file":"<path exactly as given>","line":<line number in the new file>,\
@@ -83,7 +100,12 @@ public final class ReviewPrompt {
                     + "unless the diff below still shows the problem:\n");
                 for (String r : f.resolved()) sb.append("- ").append(r.replace('\n', ' ')).append('\n');
             }
-            sb.append("```diff\n").append(f.numberedDiff().strip()).append("\n```\n\n");
+            sb.append("```diff\n").append(f.numberedDiff().strip()).append("\n```\n");
+            if (!f.context().isBlank()) {
+                sb.append("Rest of ").append(f.displayPath()).append(", not changed (context only):\n```\n")
+                    .append(f.context().stripTrailing()).append("\n```\n");
+            }
+            sb.append('\n');
         }
         return sb.toString();
     }
@@ -808,7 +830,10 @@ public final class ReviewPrompt {
         return 0;
     }
 
+    /** Ends a numbered diff that was cut for length. */
+    static final String CUT_MARK = "\n… (cut: file too large)\n";
+
     private static String cap(String s, int max) {
-        return s.length() <= max ? s : s.substring(0, max) + "\n… (cut: file too large)\n";
+        return s.length() <= max ? s : s.substring(0, max) + CUT_MARK;
     }
 }

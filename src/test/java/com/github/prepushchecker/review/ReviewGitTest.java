@@ -95,7 +95,7 @@ public class ReviewGitTest extends TestCase {
         Files.writeString(repo.resolve("src/New.java"), "class New {}\n");
         List<String> errors = new java.util.ArrayList<>();
         List<ReviewService.Target> t = ReviewService.workingTargets(repo,
-            List.of("src/A.java", "src/New.java", "src/Gone.java"), errors);
+            List.of("src/A.java", "src/New.java", "src/Gone.java"), true, new java.util.ArrayList<>(), errors);
         assertEquals(List.of(), errors);
         assertEquals(2, t.size());
         assertTrue(t.get(0).numberedDiff(), t.get(0).numberedDiff().contains("+         int x = 4;"));
@@ -105,7 +105,7 @@ public class ReviewGitTest extends TestCase {
 
     public void testUnchangedTrackedFileIsSkippedWithoutError() {
         List<String> errors = new java.util.ArrayList<>();
-        assertTrue(ReviewService.workingTargets(repo, List.of("src/A.java"), errors).isEmpty());
+        assertTrue(ReviewService.workingTargets(repo, List.of("src/A.java"), true, new java.util.ArrayList<>(), errors).isEmpty());
         assertEquals(List.of(), errors);
     }
 
@@ -122,7 +122,7 @@ public class ReviewGitTest extends TestCase {
             git("add", "First.java");
             assertNull("a git failure is not an empty diff", ReviewGit.diffAgainstHead(repo, "First.java"));
             List<String> errors = new java.util.ArrayList<>();
-            List<ReviewService.Target> t = ReviewService.workingTargets(repo, List.of("First.java"), errors);
+            List<ReviewService.Target> t = ReviewService.workingTargets(repo, List.of("First.java"), true, new java.util.ArrayList<>(), errors);
             assertEquals(List.of(), errors);
             assertEquals(1, t.size());
             assertTrue(t.get(0).numberedDiff(), t.get(0).numberedDiff().contains("    1 + class First {}"));

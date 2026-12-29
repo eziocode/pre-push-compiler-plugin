@@ -122,7 +122,8 @@ public final class CodexCliProvider implements CommitMessageProvider {
                 boolean commit = request.kind() == AiRequest.Kind.COMMIT_MESSAGE;
                 CodexAppServer.TurnOptions options = new CodexAppServer.TurnOptions(
                     split ? AiCliCommand.instructions(request.system(), request) : null,
-                    commit ? CommitMessageSchema.JSON_SCHEMA : null,
+                    commit ? CommitMessageSchema.JSON_SCHEMA
+                        : request.kind() == AiRequest.Kind.REVIEW ? CommitMessageSchema.REVIEW_SCHEMA : null,
                     commit || request.kind() == AiRequest.Kind.COMPLETION);
                 java.util.function.Consumer<String> partial = request.onPartial();
                 if (commit && partial != null) {

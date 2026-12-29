@@ -32,7 +32,7 @@ public final class IntelliJAiProvider implements CommitMessageProvider {
 
     @Override
     public @NotNull String generate(@NotNull AiRequest request) throws Exception {
-        String systemPrompt = request.system();
+        String systemPrompt = request.instructions();
         String userPrompt = request.user();
         checkPluginAvailable();
 

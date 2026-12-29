@@ -1,7 +1,7 @@
 package com.github.prepushchecker;
 
-import com.intellij.notification.NotificationGroupManager;
-import com.intellij.notification.NotificationType;
+import com.github.prepushchecker.notifications.PluginNotifications.Category;
+import com.github.prepushchecker.notifications.PluginNotifications;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.ide.CopyPasteManager;
 import com.intellij.openapi.project.Project;
@@ -92,11 +92,7 @@ public final class CommitShaClipboardCheckinHandler extends CheckinHandlerFactor
                         if (project.isDisposed()
                             || !Long.valueOf(generation).equals(WATCH_GENERATIONS.get(project))) return;
                         CopyPasteManager.getInstance().setContents(new StringSelection(displaySha));
-                        NotificationGroupManager.getInstance()
-                            .getNotificationGroup("Pre-Push Compilation Checker")
-                            .createNotification("Commit SHA Copied", displaySha,
-                                NotificationType.INFORMATION)
-                            .notify(project);
+                        PluginNotifications.show(project, Category.SUCCESS, "Commit SHA Copied", displaySha);
                     });
                 });
             } finally {

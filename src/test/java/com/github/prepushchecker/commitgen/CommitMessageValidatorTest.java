@@ -94,4 +94,89 @@ public class CommitMessageValidatorTest extends TestCase {
         Scripted p = new Scripted("Fixed it", longSubject);
         assertEquals("Fixed it", CommitMessageGeneratorService.generateValid(p, prompt(), null));
     }
+
+    // ── Body: required by the plugin's format, asked for once more, never made up ──
+
+    private static CommitMessagePromptBuilder.Prompt prompt(CommitMessageValidator.Body body) {
+        return new CommitMessagePromptBuilder.Prompt("SYS", "DIFF", new CommitMessageValidator.Rules(72, "", true, body));
+    }
+
+    public void testBodyDetection() {
+        assertTrue(CommitMessageValidator.hasBody("fix: a\n\nBecause b."));
+        assertFalse(CommitMessageValidator.hasBody("fix: a"));
+        assertFalse(CommitMessageValidator.hasBody("fix: a\n\n  \n"));
+        assertFalse("the summary again is no body", CommitMessageValidator.hasBody("fix: a\n\nfix: a"));
+        assertEquals("fix: a\n\n- b\n- c", CommitMessageValidator.autoFix("fix: a\n- b\n- c", CommitMessageValidator.Rules.NONE));
+        assertEquals("fix: a\n\nb", CommitMessageValidator.autoFix("fix: a\n\nb", CommitMessageValidator.Rules.NONE));
+    }
+
+    public void testMissingBodyIsAskedForOnce() throws Exception {
+        Scripted p = new Scripted("fix: a", "fix: a\n\nStops b.");
+        assertEquals("fix: a\n\nStops b.",
+            CommitMessageGeneratorService.generateValid(p, prompt(CommitMessageValidator.Body.REQUIRED), null));
+        assertEquals(2, p.seen.size());
+        assertTrue(p.seen.get(1).user().startsWith("DIFF"));
+        assertTrue(p.seen.get(1).user().contains("The body is missing"));
+    }
+
+    public void testBodyStillMissingIsAClearErrorNotAnInventedBody() throws Exception {
+        Scripted p = new Scripted("fix: a", "fix: b");
+        try {
+            CommitMessageGeneratorService.generateValid(p, prompt(CommitMessageValidator.Body.REQUIRED), null);
+            fail("expected an error");
+        } catch (IllegalStateException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("only a summary line") && e.getMessage().contains("fix: b"));
+        }
+        assertEquals("one retry, not more", 2, p.seen.size());
+    }
+
+    public void testFailedRetryIsNamedInTheError() throws Exception {
+        CommitMessageProvider p = new CommitMessageProvider() {
+            private int calls;
+
+            @Override
+            public @NotNull String generate(@NotNull AiRequest request) {
+                if (calls++ == 0) return "fix: a";
+                throw new RuntimeException("usage limit reached");
+            }
+
+            @Override
+            public @NotNull Id id() {
+                return Id.CODEX_CLI;
+            }
+        };
+        try {
+            CommitMessageGeneratorService.generateValid(p, prompt(CommitMessageValidator.Body.REQUIRED), null);
+            fail("expected an error");
+        } catch (IllegalStateException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("usage limit reached"));
+        }
+    }
+
+    public void testAnswerWithBodyBeatsTidierOneWithout() throws Exception {
+        Scripted p = new Scripted("Fixed the thing\n\nStops b.", "fix: the thing");
+        assertEquals("Fixed the thing\n\nStops b.",
+            CommitMessageGeneratorService.generateValid(p, prompt(CommitMessageValidator.Body.REQUIRED), null));
+    }
+
+    public void testOwnRulesMayDoWithoutABody() throws Exception {
+        Scripted p = new Scripted("fix: a", "fix: a");
+        assertEquals("fix: a", CommitMessageGeneratorService.generateValid(p, prompt(CommitMessageValidator.Body.EXPECTED), null));
+        assertEquals(2, p.seen.size());
+        assertEquals(CommitMessageValidator.Body.REQUIRED, CommitMessagePromptBuilder.bodyRule(null, ""));
+        assertEquals(CommitMessageValidator.Body.EXPECTED, CommitMessagePromptBuilder.bodyRule("Prefix with the ticket.", ""));
+        for (String rule : List.of("Write a single-line message.", "Subject line only", "No body.", "Commit without a body")) {
+            assertEquals(rule, CommitMessageValidator.Body.OPTIONAL, CommitMessagePromptBuilder.bodyRule(rule, ""));
+        }
+    }
+
+    /** What models really write in a body must survive the cleanup. */
+    public void testCleanupKeepsBodies() {
+        for (String m : List.of(
+            "feat(order): add refund\n\n- Add refund() to OrderService\n- List it in OPERATIONS\n\nKeeps the audit complete.",
+            "fix: stop retry loop\n\nThe policy retried 3 times.\nIt now retries 5 times with a 30 s timeout.",
+            "refactor: rename Util\n\n* Util.java is now TextUtil.java\n* `trim` is unchanged")) {
+            assertEquals(m, AiOutputSanitizer.cleanOrThrow(m));
+        }
+    }
 }

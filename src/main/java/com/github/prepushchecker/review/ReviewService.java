@@ -3,10 +3,9 @@ package com.github.prepushchecker.review;
 import com.github.prepushchecker.commitgen.AiOutputSanitizer;
 import com.github.prepushchecker.commitgen.AiRequest;
 import com.github.prepushchecker.commitgen.CommitMessageGeneratorService;
-import com.intellij.notification.Notification;
+import com.github.prepushchecker.notifications.PluginNotifications;
+import com.github.prepushchecker.notifications.PluginNotifications.Category;
 import com.intellij.notification.NotificationAction;
-import com.intellij.notification.NotificationGroupManager;
-import com.intellij.notification.NotificationType;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.components.Service;
 import com.intellij.openapi.diagnostic.Logger;
@@ -47,7 +46,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class ReviewService {
 
     private static final Logger LOG = Logger.getInstance(ReviewService.class);
-    static final String NOTIFICATION_GROUP = "Pre-Push Compilation Checker";
     public static final String TOOL_WINDOW_ID = "Compilation Checker";
     public static final String TAB_NAME = "Code Review";
     private static final long MAX_NEW_FILE_BYTES = 1_000_000;
@@ -98,9 +96,11 @@ public final class ReviewService {
 
     /**
      * Working-tree content of {@code files} (tracked: diff vs HEAD; untracked: whole file). Files
-     * that could not be read reliably are not returned and are named in {@code errors}.
+     * that could not be read reliably are not returned and are named in {@code errors}; with "ignore
+     * merges" on, files that only hold code of a merge not committed yet are named in {@code mergedIn}.
      */
-    public @NotNull List<Target> workingTargets(@NotNull Collection<Path> files, @NotNull List<String> errors) {
+    @NotNull List<Target> workingTargets(@NotNull Collection<Path> files, @NotNull List<String> mergedIn,
+                                         @NotNull List<String> errors) {
         List<Target> out = new ArrayList<>();
         for (Map.Entry<Path, List<String>> e : groupByRoot(files).entrySet()) {
             Path root = e.getKey();
@@ -108,7 +108,7 @@ public final class ReviewService {
             if (rules == null) continue;
             List<String> rels = e.getValue().stream().filter(rules::inScope).toList();
             if (rels.isEmpty()) continue;
-            out.addAll(workingTargets(root, rels, errors));
+            out.addAll(workingTargets(root, rels, ReviewSettings.isIgnoreMergeChanges(project), mergedIn, errors));
         }
         return out;
     }
@@ -117,15 +117,35 @@ public final class ReviewService {
      * Review targets for in-scope working-tree files of one repository. The content id is taken
      * before and after the diff is read; when they differ the file changed in between and the
      * diff may not be the content the id names, so the file is reported instead of reviewed.
+     *
+     * <p>With {@code ignoreMerges} a merge that is not committed yet is reviewed as {@link #pushTargets}
+     * reviews it once committed: only lines the developer wrote are sent, and files with none of those
+     * are added to {@code mergedIn}. In a file both sides changed that includes the developer's earlier
+     * unpushed lines, because the recorded result counts for the whole file when it is pushed.</p>
      */
-    static @NotNull List<Target> workingTargets(@NotNull Path root, @NotNull List<String> rels,
-                                                @NotNull List<String> errors) {
+    static @NotNull List<Target> workingTargets(@NotNull Path root, @NotNull List<String> rels, boolean ignoreMerges,
+                                                @NotNull List<String> mergedIn, @NotNull List<String> errors) {
         List<Target> out = new ArrayList<>();
         // No commit yet: everything is new, and "git diff HEAD" would fail for every file.
         boolean hasHead = ReviewGit.headSha(root) != null;
         Set<String> tracked = hasHead ? ReviewGit.tracked(root, rels) : Set.of();
         Map<String, String> ids = ReviewGit.hashObjects(root, rels, true);
+        List<String> merging = ignoreMerges && hasHead ? ReviewGit.unfinishedMergeParents(root) : List.of();
+        Set<String> takenOver = new HashSet<>();
+        for (String parent : merging) {
+            Map<String, String> there = ReviewGit.blobsAt(root, parent, rels);
+            ids.forEach((rel, id) -> {
+                if (id.equals(there.get(rel))) takenOver.add(rel);
+            });
+        }
+        mergedIn.addAll(takenOver);
+        List<String> changed = rels.stream()
+            .filter(r -> tracked.contains(r) && ids.containsKey(r) && !takenOver.contains(r)).toList();
+        Map<String, String> diffs = ReviewGit.diffsAgainstHead(root, changed);
+        Map<String, String> ownDiffs = merging.isEmpty() ? Map.of() : ownDiffsInMerge(root, merging,
+            changed.stream().filter(r -> !diffs.getOrDefault(r, "").isBlank()).toList());
         for (String rel : rels) {
+            if (takenOver.contains(rel)) continue;
             String id = ids.get(rel);
             if (id == null) {
                 // Deleted: nothing to review. Present but not hashable: say so, do not skip silently.
@@ -134,12 +154,23 @@ public final class ReviewService {
             }
             String diff;
             if (tracked.contains(rel)) {
-                String raw = ReviewGit.diffAgainstHead(root, rel);
+                String raw = diffs.get(rel);
                 if (raw == null) {
                     errors.add(rel + ": git diff failed, the file was not reviewed.");
                     continue;
                 }
                 if (raw.isBlank()) continue; // same as HEAD: nothing to review
+                if (!merging.isEmpty()) {
+                    raw = ownDiffs.get(rel);
+                    if (raw == null) {
+                        errors.add(rel + ": git could not tell your lines from the merged-in ones, the file was not reviewed.");
+                        continue;
+                    }
+                    if (raw.isBlank()) {
+                        mergedIn.add(rel);
+                        continue;
+                    }
+                }
                 diff = ReviewPrompt.numberDiff(raw);
             } else {
                 String content = readSmallText(root.resolve(rel));
@@ -156,6 +187,26 @@ public final class ReviewService {
                 + "Review it again.");
             return true;
         });
+        return out;
+    }
+
+    /**
+     * The developer's own changes in the working-tree files {@code rels} during a merge of {@code merging}:
+     * "" when a file has none, absent when git failed for it.
+     */
+    private static @NotNull Map<String, String> ownDiffsInMerge(@NotNull Path root, @NotNull List<String> merging,
+                                                                @NotNull List<String> rels) {
+        Set<String> ownCommits = ReviewGit.ownCommits(root, "HEAD");
+        if (ownCommits == null) return Map.of();
+        // Against a merged-in commit only the developer's side differs: the smallest diff is their change.
+        Map<String, String> smallest = new HashMap<>();
+        for (String parent : merging) {
+            ReviewGit.diffsAgainst(root, parent, rels)
+                .forEach((rel, diff) -> smallest.merge(rel, diff, (a, b) -> b.length() < a.length() ? b : a));
+        }
+        Map<String, String> out = new HashMap<>();
+        ReviewGit.parallel(smallest.keySet(), rel -> ReviewGit.ownWorkingLines(root, rel, ownCommits))
+            .forEach((rel, lines) -> out.put(rel, ReviewDiffFilter.keepOwn(smallest.get(rel), lines)));
         return out;
     }
 
@@ -189,31 +240,51 @@ public final class ReviewService {
             unattributed.addAll(rels); // git failed: merged-in code cannot be told apart, send nothing
             return out;
         }
-        for (String rel : rels) {
-            String blob = blobs.get(rel);
-            if (blob == null) continue;
-            String raw = from == null ? "" : ReviewGit.diffRange(root, from, rev, rel);
-            boolean mergedIn = false;
+        List<String> present = rels.stream().filter(blobs::containsKey).toList();
+        Map<String, String> fromBase = from == null ? Map.of() : ReviewGit.diffRanges(root, from, rev, present);
+        Map<String, Map<String, String>> fromParent = new HashMap<>();
+        Map<String, Map<String, String>> atParent = new HashMap<>();
+        for (String parent : merged) {
+            fromParent.put(parent, ReviewGit.diffRanges(root, parent, rev, present));
+            atParent.put(parent, ReviewGit.blobsAt(root, parent, present));
+        }
+        Set<String> mergedUnchanged = new HashSet<>();
+        Map<String, String> raws = new HashMap<>();
+        for (String rel : present) {
+            String raw = fromBase.getOrDefault(rel, "");
             // A merged-in remote parent as base drops the hunks that merge brought in; the
             // smallest diff is the developer's own change (plus any conflict resolution).
             for (String parent : merged) {
-                String own = ReviewGit.diffRange(root, parent, rev, rel);
+                String own = fromParent.get(parent).getOrDefault(rel, "");
                 if (own.isBlank()) {
-                    mergedIn = ReviewGit.blobsAt(root, parent, List.of(rel)).containsKey(rel);
-                    if (mergedIn) break;
+                    // By content id, not by the blank diff: a failed diff is blank too, and must not pass as merged-in.
+                    if (blobs.get(rel).equals(atParent.get(parent).get(rel))) {
+                        mergedUnchanged.add(rel);
+                        break;
+                    }
                     continue;
                 }
                 if (raw.isBlank() || own.length() < raw.length()) raw = own;
             }
-            if (mergedIn) continue;
+            raws.put(rel, raw);
+        }
+        List<String> toSend = present.stream().filter(r -> !mergedUnchanged.contains(r)).toList();
+        // Blame has no multi-file form: a few files at a time.
+        Map<String, Set<Integer>> ownLines = narrow
+            ? ReviewGit.parallel(toSend, r -> ReviewGit.ownLines(root, rev, r, ownCommits)) : Map.of();
+        Map<String, String> contents = ReviewGit.catBlobs(root,
+            toSend.stream().filter(r -> raws.get(r).isBlank()).map(blobs::get).toList());
+        for (String rel : toSend) {
+            String blob = blobs.get(rel);
+            String raw = raws.get(rel);
             if (narrow) {
-                Set<Integer> lines = ReviewGit.ownLines(root, rev, rel, ownCommits);
+                Set<Integer> lines = ownLines.get(rel);
                 if (lines == null) {
                     unattributed.add(rel);
                     continue;
                 }
                 if (raw.isBlank()) {
-                    String content = ReviewGit.showAt(root, rev, rel);
+                    String content = contents.get(blob);
                     if (content == null) continue;
                     raw = ReviewDiffFilter.asAddedFile(content);
                 }
@@ -226,7 +297,7 @@ public final class ReviewService {
             if (!raw.isBlank()) {
                 diff = ReviewPrompt.numberDiff(raw);
             } else {
-                String content = ReviewGit.showAt(root, rev, rel);
+                String content = contents.get(blob);
                 if (content == null) continue;
                 diff = ReviewPrompt.numberNewFile(content);
             }
@@ -270,14 +341,24 @@ public final class ReviewService {
             unchanged += trivial.size();
             for (Target t : e.getValue()) {
                 if (awaitingCommit.contains(t.relPath())) errors.add(commitFixMessage(e.getKey(), t.relPath()));
-                else if (!trivial.contains(t.relPath())) byDisplay.put(t.relPath(), sinceApproved(t));
+                else if (!trivial.contains(t.relPath())) byDisplay.put(t.relPath(), t);
             }
+            byDisplay.putAll(ReviewGit.parallel(List.copyOf(byDisplay.keySet()), rel -> sinceApproved(byDisplay.get(rel))));
             List<ReviewPrompt.FileDiff> diffs = new ArrayList<>();
             for (Target t : byDisplay.values()) {
                 diffs.add(new ReviewPrompt.FileDiff(t.relPath(), t.numberedDiff(), store.resolvedNotes(t.absolutePath())));
             }
 
-            List<List<ReviewPrompt.FileDiff>> batches = ReviewPrompt.batches(diffs);
+            Map<String, String> byId = ReviewGit.catBlobs(e.getKey(), byDisplay.values().stream().map(Target::contentId).toList());
+            Map<String, String> contents = new HashMap<>();
+            byDisplay.forEach((path, t) -> {
+                String content = byId.get(t.contentId());
+                if (content != null) contents.put(path, content);
+            });
+            int room = Math.min(ReviewPrompt.MAX_BATCH_CHARS, CommitMessageGeneratorService.resolveProvider().maxPromptChars()
+                - ReviewPrompt.reviewSystemPrompt(rules.body()).length());
+            List<List<ReviewPrompt.FileDiff>> batches = ReviewPrompt.batches(diffs).stream()
+                .map(b -> ReviewContext.fill(b, contents, room)).toList();
             List<Object> answers = askAll(batches, rules, deadline, indicator);
             for (int i = 0; i < batches.size(); i++) {
                 List<ReviewPrompt.FileDiff> batch = batches.get(i);
@@ -429,7 +510,7 @@ public final class ReviewService {
 
     private void reviewInBackground(@NotNull Collection<Path> files, boolean addGitChanges, @Nullable Runnable onDone) {
         if (!running.compareAndSet(false, true)) {
-            notify("A review is already running.", NotificationType.INFORMATION, null);
+            notify("A review is already running.", Category.INFORMATION, null);
             return;
         }
         List<Path> given = List.copyOf(files);
@@ -445,12 +526,14 @@ public final class ReviewService {
                     return;
                 }
                 List<String> collectErrors = new ArrayList<>();
-                List<Target> targets = workingTargets(copy, collectErrors);
+                List<String> mergedIn = new ArrayList<>();
+                List<Target> targets = workingTargets(copy, mergedIn, collectErrors);
                 RunResult r = review(targets, indicator, null);
                 List<String> errors = new ArrayList<>(collectErrors);
                 errors.addAll(r.errors());
-                int outOfScope = Math.max(0, copy.size() - targets.size() - collectErrors.size());
-                report(new RunResult(r.reviewed(), outOfScope, r.findings(), false, errors, r.unchanged()), copy.size());
+                int outOfScope = Math.max(0, copy.size() - targets.size() - collectErrors.size() - mergedIn.size());
+                report(new RunResult(r.reviewed(), outOfScope, r.findings(), false, errors, r.unchanged()), copy.size(),
+                    mergedIn.size());
             }
 
             @Override
@@ -524,7 +607,7 @@ public final class ReviewService {
                     }
                     if (r.findings() > 0) {
                         ReviewService.this.notify("AI pre-review found " + r.findings() + " issue(s) in your last commit. Fix them now to "
-                            + "keep the push fast.", NotificationType.WARNING, "Show Findings");
+                            + "keep the push fast.", Category.WARNING, "Show Findings");
                     }
                 }
 
@@ -583,26 +666,32 @@ public final class ReviewService {
     }
 
     private void report(@NotNull RunResult r, int requested) {
+        report(r, requested, 0);
+    }
+
+    private void report(@NotNull RunResult r, int requested, int mergedIn) {
         int unchanged = r.unchanged();
         if (r.noRules()) {
             notify("No review rule file found (" + ReviewRules.DEFAULT_FILE_NAME + "). Create one in "
-                + "Settings → Tools → Pre-Push Checker → Code Review.", NotificationType.WARNING, null);
+                + "Settings → Tools → Pre-Push Checker → Code Review.", Category.WARNING, null);
             return;
         }
         if (!r.errors().isEmpty()) {
             notify("AI review failed: " + AiOutputSanitizer.truncate(String.join("\n", r.errors()), 600),
-                NotificationType.ERROR, null);
+                Category.ERROR, null);
             if (r.reviewed() == 0) return;
         }
         if (r.reviewed() == 0 && unchanged > 0 && r.errors().isEmpty()) {
             notify(unchanged + " file(s) unchanged since their last review; results kept, nothing new to review. "
-                + "Use Clear Reviews to review them again.", NotificationType.INFORMATION, "Show Findings");
+                + "Use Clear Reviews to review them again.", Category.INFORMATION, "Show Findings");
             return;
         }
         if (r.reviewed() == 0) {
             notify(requested == 0 ? "No files selected for review."
+                    : mergedIn > 0 ? "Nothing of your own to review: " + mergedIn
+                        + " file(s) only hold code brought in by the merge."
                     : "None of the selected files match the review rules, nothing to review.",
-                NotificationType.INFORMATION, null);
+                Category.INFORMATION, null);
             return;
         }
         String text = r.findings() > 0
@@ -611,9 +700,12 @@ public final class ReviewService {
                 ? "Review passed: " + r.reviewed() + " file(s), no issues."
                 // Some files failed: a "passed" here would read as a pass for those too.
                 : "No issues in " + r.reviewed() + " reviewed file(s); the rest could not be reviewed.";
+        if (mergedIn > 0) text += " " + mergedIn + " file(s) that only hold merged-in code were skipped.";
         if (r.outOfScope() > 0) text += " " + r.outOfScope() + " file(s) not in review scope.";
         if (unchanged > 0) text += " " + unchanged + " unchanged file(s) kept their earlier results.";
-        notify(text, r.findings() == 0 ? NotificationType.INFORMATION : NotificationType.WARNING,
+        // "Passed" only when every file could be reviewed.
+        Category passed = r.errors().isEmpty() ? Category.SUCCESS : Category.INFORMATION;
+        notify(text, r.findings() == 0 ? passed : Category.WARNING,
             r.findings() == 0 ? null : "Show Findings");
     }
 
@@ -661,7 +753,11 @@ public final class ReviewService {
         rels.removeIf(r -> !blobs.containsKey(r));
         Path repo = root;
         boolean history = rels.size() <= MAX_REMOTE_LOOKUPS;
-        rels.removeIf(r -> alreadyOnRemote(repo, r, blobs.get(r), base, history));
+        if (base != null) {
+            // Unchanged from the range base: already on the remote.
+            Map<String, String> before = ReviewGit.blobsAt(root, base, rels);
+            rels.removeIf(r -> blobs.get(r).equals(before.get(r)));
+        }
         boolean merge = ReviewGit.hasUnpushedMerge(root, rev);
         if (!rels.isEmpty() && ReviewSettings.isIgnoreMergeChanges(project)) {
             rels.removeAll(mergedInOnly(root, rev, rels, blobs));
@@ -669,6 +765,8 @@ public final class ReviewService {
                 // Files only a merge brought in (any parent, pushed or not) are not the developer's code.
                 Set<String> own = ReviewGit.ownChangedFiles(root, rev);
                 if (own == null) {
+                    if (history) rels.removeAll(ReviewGit.onRemote(root, only(blobs, rels)));
+                    if (rels.isEmpty()) return PushReview.CLEAR;
                     // Strict: never review merged-in code. Git failed, so nothing can be told apart.
                     notifySkipped(root, rels, true);
                     return PushReview.CLEAR;
@@ -676,10 +774,12 @@ public final class ReviewService {
                 rels.retainAll(own);
             }
         }
-        if (base != null) {
-            String from = base;
-            String to = rev;
-            rels.removeIf(r -> isWhitespaceInsensitive(r) && ReviewGit.whitespaceOnly(repo, from, to, r));
+        // Every filter only removes files, so the order does not change the result: the ones above need
+        // one git call per file batch, the history search below may need one per file that is left.
+        if (history && !rels.isEmpty()) rels.removeAll(ReviewGit.onRemote(root, only(blobs, rels)));
+        if (base != null && !rels.isEmpty()) {
+            rels.removeAll(ReviewGit.whitespaceOnly(root, base, rev,
+                rels.stream().filter(ReviewService::isWhitespaceInsensitive).toList()));
         }
         if (rels.isEmpty()) return PushReview.CLEAR;
 
@@ -740,7 +840,7 @@ public final class ReviewService {
             decision = ReviewGate.afterPushReview(mandatory, c.unreviewed, c.open);
             if (decision.action() == ReviewGate.Action.ALLOW && r.findings() > 0) {
                 notify("AI review found " + r.findings() + " issue(s) in the pushed files. Review is not "
-                    + "mandatory, so the push went ahead.", NotificationType.WARNING, "Show Findings");
+                    + "mandatory, so the push went ahead.", Category.WARNING, "Show Findings");
             }
             if (!r.errors().isEmpty() && decision.action() == ReviewGate.Action.BLOCK) {
                 return blockedReview(root, decision, r.errors());
@@ -748,7 +848,7 @@ public final class ReviewService {
             if (!r.errors().isEmpty()) {
                 // Not mandatory, so the push goes on, but it must not look like a passed review.
                 notify("AI review could not check every pushed file, so the push went ahead unreviewed: "
-                    + AiOutputSanitizer.truncate(String.join("\n", r.errors()), 600), NotificationType.WARNING, null);
+                    + AiOutputSanitizer.truncate(String.join("\n", r.errors()), 600), Category.WARNING, null);
             }
         }
         if (decision.action() != ReviewGate.Action.BLOCK) return PushReview.CLEAR;
@@ -756,6 +856,7 @@ public final class ReviewService {
         return blockedReview(root, decision, List.of());
     }
 
+    /** Pushes of more files skip the search for reverted or already pushed content in remote history. */
     static final int MAX_REMOTE_LOOKUPS = 200;
 
     /**
@@ -786,17 +887,10 @@ public final class ReviewService {
         return dot > rel.lastIndexOf('/') && WHITESPACE_INSENSITIVE.contains(rel.substring(dot + 1).toLowerCase(java.util.Locale.ROOT));
     }
 
-    /**
-     * {@code true} when the pushed content of {@code rel} is already on the remote: unchanged from
-     * the range base, or equal to a version in remote history (a revert of pushed code, or a merge
-     * that brings in the remote's own changes). Pushing it adds no new code to review.
-     */
-    private static boolean alreadyOnRemote(@NotNull Path root, @NotNull String rel, @Nullable String blob,
-                                           @Nullable String base, boolean searchHistory) {
-        if (blob == null) return false;
-        if (base != null && blob.equals(ReviewGit.blobsAt(root, base, List.of(rel)).get(rel))) return true;
-        // One git log per file; skipped for very large pushes to keep the push fast.
-        return searchHistory && ReviewGit.remoteBlobs(root, rel).contains(blob);
+    private static @NotNull Map<String, String> only(@NotNull Map<String, String> blobs, @NotNull List<String> rels) {
+        Map<String, String> out = new LinkedHashMap<>();
+        for (String r : rels) out.put(r, blobs.get(r));
+        return out;
     }
 
     /** Settings that change the gate's verdict, for the push request key. */
@@ -869,6 +963,7 @@ public final class ReviewService {
         ReviewStateStore store = ReviewStateStore.getInstance(project);
         Path canonicalRoot = ReviewGit.canonical(root);
         Set<String> out = new LinkedHashSet<>();
+        Map<String, String> approvedIds = new LinkedHashMap<>();
         for (String rel : rels) {
             String blob = blobs.get(rel);
             if (blob == null) continue;
@@ -878,23 +973,33 @@ public final class ReviewService {
             // Never drop open findings of another version: only build on a clean review.
             if (current == null || current.hasOpenFindings()) continue;
             String approved = store.lastApprovedId(abs);
-            if (approved == null || approved.equals(blob)) continue;
-            if (!isTrivialChange(root, rel, approved, blob)) continue;
-            store.record(abs, blob, List.of());
+            if (approved != null && !approved.equals(blob)) approvedIds.put(rel, approved);
+        }
+        Set<String> ids = new LinkedHashSet<>();
+        approvedIds.forEach((rel, approved) -> {
+            if (isWhitespaceInsensitive(rel)) ids.addAll(List.of(approved, blobs.get(rel)));
+        });
+        Map<String, String> contents = ReviewGit.catBlobs(root, ids);
+        for (Map.Entry<String, String> e : approvedIds.entrySet()) {
+            String rel = e.getKey();
+            String blob = blobs.get(rel);
+            if (!isTrivialChange(root, rel, e.getValue(), blob, contents)) continue;
+            store.record(key(canonicalRoot.resolve(rel)), blob, List.of());
             LOG.info("AI review: " + rel + " differs from its approved version only by whitespace or imports");
             out.add(rel);
         }
         return out;
     }
 
-    private static boolean isTrivialChange(Path root, String rel, String from, String to) {
+    private static boolean isTrivialChange(Path root, String rel, String from, String to,
+                                           Map<String, String> contents) {
         boolean layoutFree = isWhitespaceInsensitive(rel);
         String ext = rel.substring(rel.lastIndexOf('.') + 1).toLowerCase(java.util.Locale.ROOT);
         boolean importsFree = IMPORT_ONLY_TRIVIAL.contains(ext);
         if (!layoutFree && !importsFree) return false;
         if (layoutFree) {
-            String a = ReviewGit.catBlob(root, from);
-            String b = ReviewGit.catBlob(root, to);
+            String a = contents.get(from);
+            String b = contents.get(to);
             if (a == null || b == null) return false; // a blob is not in the object database: cannot tell
             return normalizedCode(a, importsFree).equals(normalizedCode(b, importsFree));
         }
@@ -998,36 +1103,31 @@ public final class ReviewService {
     }
 
     private void notifySkipped(@NotNull Path root, @NotNull List<String> rels, boolean merge) {
-        Notification n = NotificationGroupManager.getInstance().getNotificationGroup(NOTIFICATION_GROUP)
-            .createNotification("AI review skipped",
+        PluginNotifications.show(project, Category.WARNING, "AI review skipped",
                 "AI review was skipped for " + rels.size() + " file(s) because the push is "
                     + (merge ? "a merge push and git could not tell your own changes apart from merged-in code "
                                  + "(merged-in code is never reviewed)"
                               : "larger than the confirmation limit")
-                    + ". The push went ahead.", NotificationType.WARNING);
-        n.addAction(NotificationAction.createSimpleExpiring("Review Now", () -> {
-            reviewCommittedInBackground(root, rels);
-            showTab();
-        }));
-        n.notify(project);
+                    + ". The push went ahead.",
+            NotificationAction.createSimpleExpiring("Review Now", () -> {
+                reviewCommittedInBackground(root, rels);
+                showTab();
+            }));
     }
 
     private void notifyBlocked(@NotNull Path root, @NotNull ReviewGate.Decision d) {
         if (d.unreviewed().isEmpty()) {
             notify("Push blocked: " + d.open().size() + " file(s) have unresolved AI review findings.",
-                NotificationType.WARNING, "Show Findings");
+                Category.WARNING, "Show Findings");
             return;
         }
-        Notification n = NotificationGroupManager.getInstance().getNotificationGroup(NOTIFICATION_GROUP)
-            .createNotification("AI review required",
-                "Push blocked: " + d.unreviewed().size() + " file(s) were not reviewed. Review is mandatory "
-                    + "for this repository.", NotificationType.WARNING);
         List<String> rels = d.unreviewed();
-        n.addAction(NotificationAction.createSimpleExpiring("Review Now", () -> {
-            reviewCommittedInBackground(root, rels);
-            showTab();
-        }));
-        n.notify(project);
+        PluginNotifications.show(project, Category.WARNING, "AI review required",
+            "Push blocked: " + rels.size() + " file(s) were not reviewed. Review is mandatory for this repository.",
+            NotificationAction.createSimpleExpiring("Review Now", () -> {
+                reviewCommittedInBackground(root, rels);
+                showTab();
+            }));
     }
 
     // ── Stale results ────────────────────────────────────────────────────────
@@ -1123,13 +1223,12 @@ public final class ReviewService {
         }
     }
 
-    void notify(@NotNull String text, @NotNull NotificationType type, @Nullable String showAction) {
+    void notify(@NotNull String text, @NotNull Category category, @Nullable String showAction) {
         ApplicationManager.getApplication().invokeLater(() -> {
             if (project.isDisposed()) return;
-            Notification n = NotificationGroupManager.getInstance().getNotificationGroup(NOTIFICATION_GROUP)
-                .createNotification("AI code review", text, type);
-            if (showAction != null) n.addAction(NotificationAction.createSimpleExpiring(showAction, this::showTab));
-            n.notify(project);
+            NotificationAction[] actions = showAction == null ? new NotificationAction[0]
+                : new NotificationAction[]{NotificationAction.createSimpleExpiring(showAction, this::showTab)};
+            PluginNotifications.show(project, category, "AI code review", text, actions);
         });
     }
 

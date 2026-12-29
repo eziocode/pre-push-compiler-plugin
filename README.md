@@ -101,6 +101,10 @@ You can also specify a custom path in **Settings → Tools → Pre-Push Checker 
 
 A starter template is included at `.github/commit-instructions.md` in this repository.
 
+### Message format
+
+Every provider is asked for a summary line, a blank line and a body that says what changed and why and covers every checked file. If the body is missing, the provider is asked once more; if it is still missing you get an error, never made-up text. Your own rules win: with a rules file or extra instructions a message without a body is accepted after the second try, and wording such as "subject line only" or "no body" turns the check off.
+
 ---
 
 ## AI Code Review
@@ -123,7 +127,9 @@ cannot catch, such as a test case whose steps changed while its report descripti
 
 2. In the commit panel, check the files and click **Review Changes with AI** (next to the commit
    message button). Unversioned files are included. Only files the rule file covers are sent to the
-   AI provider chosen on the **AI Provider** page.
+   AI provider chosen on the **AI Provider** page: the diff, and for a changed file also the rest of
+   its content as context (up to about 20,000 characters), so a rule about code elsewhere in the file
+   can be checked. Every provider gets the same input.
 3. Findings appear in the **Code Review** tab of the Compilation Checker tool window. Per finding:
    **Go to code**, **Resolve** (you fixed it or it does not apply), or **Resolve with AI** (the fix
    is shown as a diff and applied only when you accept; it can be undone).

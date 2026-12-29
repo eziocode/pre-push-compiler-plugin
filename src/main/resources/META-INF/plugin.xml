@@ -81,6 +81,16 @@
     ]]></description>
 
     <change-notes><![CDATA[
+        <h3>3.7.0 — Fast review of merges, better reviews and commit messages from every AI, shorter notifications</h3>
+        <ul>
+            <li>Notifications hide sooner: success after 3 seconds, information after 5, warnings after 8. Errors and messages with a button stay until dismissed. Change it in <b>Settings &gt; Tools &gt; Pre-Push Checker &gt; Notifications</b>.</li>
+            <li>Finding the files to review in a large merge is about ten times faster.</li>
+            <li>AI review also gets the rest of each changed file, so rules about code elsewhere in the file are checked, not guessed. Every provider gets the same input. Unchanged code of reviewed files is now sent to your AI provider too.</li>
+            <li>Commit messages have a summary and a body that covers every checked file, with every provider. A missing body is asked for once more, then reported. Your own rules file can still ask for a subject only.</li>
+            <li>Fixed: reviewing local changes before a merge was committed sent every file the merge brought in. Now only your own lines and conflict resolutions are reviewed.</li>
+            <li>Fixed: Codex wrote one-line messages, and unstaged, new, renamed and conflicted files were missing from the commit message input.</li>
+            <li>Fixed: answers cut off at the model's limit were used as if complete, and Ollama dropped the start of long prompts.</li>
+        </ul>
         <h3>3.6.0 — Project-aware inline suggestions, faster and stricter Codex</h3>
         <ul>
             <li>Inline suggestions use the IDE's index to send what the cursor needs: types and methods used in the current method, members after <code>x.</code>, project classes matching a name you type, similar code from recently opened files and your recent edits. Only the most relevant parts are sent.</li>
@@ -478,6 +488,7 @@
         <projectService serviceImplementation="com.github.prepushchecker.PrePushLocalServer"/>
         <projectService serviceImplementation="com.github.prepushchecker.RepositoryStateMonitor"/>
         <applicationService serviceImplementation="com.github.prepushchecker.stats.SharedStats"/>
+        <applicationService serviceImplementation="com.github.prepushchecker.notifications.NotificationTimingSettings"/>
 
         <!-- AI Commit Message Generator -->
         <applicationService
@@ -544,6 +555,10 @@
                      description="Pushes reuse a clean build snapshot of identical sources only if it is younger than this."/>
         <notificationGroup id="Pre-Push Compilation Checker"
                            displayType="BALLOON"
+                           isLogByDefault="true"/>
+        <!-- Messages that stay until dismissed. Its own group: a new balloon replaces the one its group already shows. -->
+        <notificationGroup id="Pre-Push Compilation Checker: needs attention"
+                           displayType="STICKY_BALLOON"
                            isLogByDefault="true"/>
         <toolWindow id="Compilation Checker"
                     anchor="right"

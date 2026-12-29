@@ -4,11 +4,11 @@ import com.github.prepushchecker.ReadActions;
 import com.github.prepushchecker.commitgen.AiOutputSanitizer;
 import com.github.prepushchecker.commitgen.AiRequest;
 import com.github.prepushchecker.commitgen.CommitMessageGeneratorService;
+import com.github.prepushchecker.notifications.PluginNotifications.Category;
 import com.intellij.diff.DiffContentFactory;
 import com.intellij.diff.DiffManager;
 import com.intellij.diff.DiffRequestPanel;
 import com.intellij.diff.requests.SimpleDiffRequest;
-import com.intellij.notification.NotificationType;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.application.ModalityState;
 import com.intellij.openapi.command.WriteCommandAction;
@@ -59,7 +59,7 @@ public final class ReviewFixer {
                 indicator.setIndeterminate(true);
                 VirtualFile vf = LocalFileSystem.getInstance().refreshAndFindFileByPath(finding.path);
                 if (vf == null) {
-                    ReviewService.getInstance(project).notify("File not found: " + finding.path, NotificationType.WARNING, null);
+                    ReviewService.getInstance(project).notify("File not found: " + finding.path, Category.WARNING, null);
                     return;
                 }
                 Snapshot snapshot = ReadActions.compute(() -> {
@@ -76,20 +76,20 @@ public final class ReviewFixer {
                     throw pce;
                 } catch (Exception ex) {
                     ReviewService.getInstance(project).notify("AI fix failed: "
-                        + AiOutputSanitizer.truncate(String.valueOf(ex.getMessage()), 500), NotificationType.ERROR, null);
+                        + AiOutputSanitizer.truncate(String.valueOf(ex.getMessage()), 500), Category.ERROR, null);
                     return;
                 }
                 if (result == null) {
                     ReviewService.getInstance(project).notify(
                         "The AI did not return a usable fix. Fix it by hand, then click Resolve.",
-                        NotificationType.WARNING, null);
+                        Category.WARNING, null);
                     return;
                 }
                 String preview = result.proposed();
                 if (preview.equals(original)) {
                     ReviewService.getInstance(project).notify(
                         "The AI fix does not change the file. Fix it by hand, then click Resolve.",
-                        NotificationType.WARNING, null);
+                        Category.WARNING, null);
                     return;
                 }
                 List<String> removed = result.dropped();
@@ -199,7 +199,7 @@ public final class ReviewFixer {
                 BATCHES.remove(project);
                 if (!failures.isEmpty()) {
                     ReviewService.getInstance(project).notify("AI could not fix " + failures.size() + " finding(s): "
-                        + AiOutputSanitizer.truncate(String.join("; ", failures), 500), NotificationType.WARNING, null);
+                        + AiOutputSanitizer.truncate(String.join("; ", failures), 500), Category.WARNING, null);
                 }
                 if (results.isEmpty()) return;
                 List<FileFix> sorted = new ArrayList<>(results);
@@ -295,10 +295,10 @@ public final class ReviewFixer {
         }
         if (skipped > 0) {
             ReviewService.getInstance(project).notify(skipped + " file(s) changed while the AI was working and were "
-                + "not touched. Run Resolve with AI again for them.", NotificationType.WARNING, null);
+                + "not touched. Run Resolve with AI again for them.", Category.WARNING, null);
         } else if (applied > 0) {
             ReviewService.getInstance(project).notify("Applied AI fixes to " + applied + " file(s).",
-                NotificationType.INFORMATION, null);
+                Category.SUCCESS, null);
         }
     }
 
@@ -507,7 +507,7 @@ public final class ReviewFixer {
 
     private static void notifyChanged(@NotNull Project project) {
         ReviewService.getInstance(project).notify(
-            "The file changed while the AI was working. Run Resolve with AI again.", NotificationType.WARNING, null);
+            "The file changed while the AI was working. Run Resolve with AI again.", Category.WARNING, null);
     }
 
     /** {@code [commonPrefix, commonSuffix]} lengths, non-overlapping. */

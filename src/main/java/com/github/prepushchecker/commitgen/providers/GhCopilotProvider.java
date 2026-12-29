@@ -6,16 +6,12 @@ import com.github.prepushchecker.commitgen.AiOutputSanitizer;
 import com.github.prepushchecker.commitgen.AiRequest;
 import com.github.prepushchecker.commitgen.CommitMessageProvider;
 import com.github.prepushchecker.commitgen.CommitMessageSettings;
-import com.github.prepushchecker.commitgen.JsonUtil;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Map;
 
 /**
  * Generates commit messages via the <b>GitHub Copilot Chat API</b>.
@@ -47,8 +43,6 @@ public final class GhCopilotProvider implements CommitMessageProvider {
     /** Calls the Copilot API with a {@code gh} token; also used by the "Other CLI" provider. */
     static @NotNull String run(@NotNull AiRequest request, @Nullable String configuredPath,
                                @Nullable String model) throws Exception {
-        String systemPrompt = request.system();
-        String userPrompt = request.user();
         String ghPath = CliPathResolver.resolveOrNull(configuredPath, CLI_NAME);
         if (ghPath == null) {
             throw new IllegalStateException(
@@ -64,15 +58,13 @@ public final class GhCopilotProvider implements CommitMessageProvider {
                     + "Then ensure you have an active GitHub Copilot subscription.");
         }
 
-        HttpClient client = SharedHttp.client(Duration.ofSeconds(30));
-        // Reviews must give the same findings on every run: temperature 0. A model that rejects
-        // the parameter (400) is asked again without it.
-        boolean temperature = request.kind() == AiRequest.Kind.REVIEW;
-        HttpResponse<String> response = send(client, token, request, model, systemPrompt, userPrompt, temperature);
-        if (temperature && response.statusCode() == 400 && response.body() != null
-            && response.body().contains("temperature")) {
-            response = send(client, token, request, model, systemPrompt, userPrompt, false);
-        }
+        HttpResponse<String> response = ChatCompletions.send(COPILOT_API_URL, Map.of(
+            "Authorization",          "Bearer " + token,
+            "Copilot-Integration-Id", "vscode-chat",
+            "Editor-Version",         "vscode/1.85.0",
+            "Editor-Plugin-Version",  "copilot-chat/0.12.0",
+            "User-Agent",             "GithubCopilot/1.155.0"), request,
+            model == null || model.isBlank() ? "gpt-4o" : model.trim());
 
         if (response.statusCode() == 401 || response.statusCode() == 403) {
             invalidateToken();
@@ -88,37 +80,7 @@ public final class GhCopilotProvider implements CommitMessageProvider {
                 "GitHub Copilot API error " + response.statusCode() + ": " + AiOutputSanitizer.errorDetail(response.body()));
         }
 
-        String content = JsonUtil.extractStringAtPath(
-            response.body(), "choices", 0, "message", "content");
-        if (content == null) {
-            throw new RuntimeException("Unexpected Copilot response: " + AiOutputSanitizer.errorDetail(response.body()));
-        }
-        return content.trim();
-    }
-
-    private static HttpResponse<String> send(HttpClient client, String token, AiRequest request,
-                                             @Nullable String model, String systemPrompt, String userPrompt,
-                                             boolean temperature) throws Exception {
-        String body = "{"
-            + "\"model\":" + JsonUtil.quoted(model == null || model.isBlank() ? "gpt-4o" : model.trim()) + ","
-            + "\"max_tokens\":" + request.maxOutputTokens() + ","
-            + (temperature ? "\"temperature\":0," : "")
-            + "\"messages\":["
-            + "{\"role\":\"system\",\"content\":" + JsonUtil.quoted(systemPrompt) + "},"
-            + "{\"role\":\"user\",\"content\":" + JsonUtil.quoted(userPrompt) + "}"
-            + "]}";
-        HttpRequest httpRequest = HttpRequest.newBuilder()
-            .uri(URI.create(COPILOT_API_URL))
-            .header("Authorization",          "Bearer " + token)
-            .header("Content-Type",           "application/json")
-            .header("Copilot-Integration-Id", "vscode-chat")
-            .header("Editor-Version",         "vscode/1.85.0")
-            .header("Editor-Plugin-Version",  "copilot-chat/0.12.0")
-            .header("User-Agent",             "GithubCopilot/1.155.0")
-            .timeout(request.timeout())
-            .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
-            .build();
-        return client.send(httpRequest, HttpResponse.BodyHandlers.ofString());
+        return ChatCompletions.content("GitHub Copilot", request, response.body());
     }
 
     @Override

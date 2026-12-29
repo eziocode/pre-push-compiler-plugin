@@ -1,9 +1,9 @@
 package com.github.prepushchecker;
 
+import com.github.prepushchecker.notifications.PluginNotifications.Category;
+import com.github.prepushchecker.notifications.PluginNotifications;
 import com.intellij.notification.Notification;
 import com.intellij.notification.NotificationAction;
-import com.intellij.notification.NotificationGroupManager;
-import com.intellij.notification.NotificationType;
 import com.intellij.openapi.Disposable;
 import com.intellij.openapi.actionSystem.AnActionEvent;
 import com.intellij.openapi.application.ApplicationManager;
@@ -42,7 +42,6 @@ import java.util.regex.Pattern;
 public final class ExternalPushErrorLoader {
 
     private static final Logger LOG = Logger.getInstance(ExternalPushErrorLoader.class);
-    private static final String NOTIFICATION_GROUP_ID = "Pre-Push Compilation Checker";
     private static final String EXIT_TRAILER = "[pre-push-checker] exit=";
     private static final String STATUS_TRAILER = "[pre-push-checker] status=";
     private static final String SOURCE_TRAILER = "[pre-push-checker] source=";
@@ -487,25 +486,14 @@ public final class ExternalPushErrorLoader {
     private static void notifyCheckIncomplete(@NotNull Project project, @NotNull String message) {
         ApplicationManager.getApplication().invokeLater(() -> {
             if (project.isDisposed()) return;
-            NotificationGroupManager.getInstance()
-                .getNotificationGroup(NOTIFICATION_GROUP_ID)
-                .createNotification("Pre-push check did not finish", message, NotificationType.WARNING)
-                .notify(project);
+            PluginNotifications.show(project, Category.WARNING, "Pre-push check did not finish", message);
         });
     }
 
     private static void notifyUser(@NotNull Project project, int errorCount) {
         ApplicationManager.getApplication().invokeLater(() -> {
             if (project.isDisposed()) return;
-            Notification notification = NotificationGroupManager.getInstance()
-                .getNotificationGroup(NOTIFICATION_GROUP_ID)
-                .createNotification(
-                    "Push blocked by Pre-Push Compilation Checker",
-                    errorCount + " compilation error(s) detected. "
-                        + "Open the Compilation Checker tool window to see and navigate them.",
-                    NotificationType.WARNING
-                );
-            notification.addAction(new NotificationAction("Open Compilation Checker") {
+            NotificationAction open = new NotificationAction("Open Compilation Checker") {
                 @Override
                 public void actionPerformed(@NotNull AnActionEvent e, @NotNull Notification n) {
                     ToolWindow tw = ToolWindowManager.getInstance(project)
@@ -515,8 +503,10 @@ public final class ExternalPushErrorLoader {
                     }
                     n.expire();
                 }
-            });
-            notification.notify(project);
+            };
+            PluginNotifications.show(project, Category.WARNING, "Push blocked by Pre-Push Compilation Checker",
+                errorCount + " compilation error(s) detected. "
+                    + "Open the Compilation Checker tool window to see and navigate them.", open);
         });
     }
 

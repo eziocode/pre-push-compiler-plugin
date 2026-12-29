@@ -41,11 +41,11 @@ public record AiRequest(@NotNull String system,
     public static final Duration COMPLETION_WARM_CLI_TIMEOUT = Duration.ofSeconds(20);
 
     public static @NotNull AiRequest commitMessage(@NotNull String system, @NotNull String user) {
-        return new AiRequest(system, user, Kind.COMMIT_MESSAGE, 300, Duration.ofSeconds(120), null);
+        return new AiRequest(system, user, Kind.COMMIT_MESSAGE, 1500, Duration.ofSeconds(120), null);
     }
 
     public static @NotNull AiRequest review(@NotNull String system, @NotNull String user) {
-        return new AiRequest(system, user, Kind.REVIEW, 4096, Duration.ofSeconds(240), null);
+        return new AiRequest(system, user, Kind.REVIEW, 8192, Duration.ofSeconds(240), null);
     }
 
     public static @NotNull AiRequest fix(@NotNull String system, @NotNull String user) {
@@ -61,6 +61,24 @@ public record AiRequest(@NotNull String system,
     /** {@code true} when the answer must be a JSON object rather than plain text. */
     public boolean structured() {
         return kind == Kind.REVIEW || kind == Kind.FIX;
+    }
+
+    /**
+     * The instructions every provider sends: {@link #system()} plus the closing "reply with only …"
+     * rule. Completions go out without the rule on the APIs, whose answer needs no CLI-style cleanup.
+     */
+    public @NotNull String instructions() {
+        return kind == Kind.COMPLETION ? system : com.github.prepushchecker.commitgen.cli.AiCliCommand.instructions(system, this);
+    }
+
+    /**
+     * Fails when the model stopped at its output limit: a cut-off review or message must not be used as
+     * if it were whole. Completions are exempt, a shorter suggestion is still a suggestion.
+     */
+    public void requireComplete(@NotNull String label, boolean cutOff) {
+        if (!cutOff || kind == Kind.COMPLETION) return;
+        throw new IllegalStateException(label + ": the answer was cut off at the model's output limit, so it was not used. "
+            + "Try again with fewer files, or choose another model in " + CommitMessageSettings.SETTINGS_PATH + ".");
     }
 
     /** {@code true} for as-you-type completions, where a CLI should trade depth for latency. */

@@ -23,7 +23,7 @@ public final class OllamaProvider implements CommitMessageProvider {
 
     @Override
     public @NotNull String generate(@NotNull AiRequest request) throws Exception {
-        String systemPrompt = request.system();
+        String systemPrompt = request.instructions();
         String userPrompt = request.user();
         CommitMessageSettings.State s = CommitMessageSettings.getInstance().settings();
         String baseUrl = s.ollamaBaseUrl.replaceAll("/+$", "");
@@ -62,6 +62,7 @@ public final class OllamaProvider implements CommitMessageProvider {
             throw new RuntimeException(
                 "Ollama error " + response.statusCode() + ": " + AiOutputSanitizer.errorDetail(response.body()));
         }
+        request.requireComplete("Ollama", "length".equals(JsonUtil.extractStringAtPath(response.body(), "done_reason")));
         String content = JsonUtil.extractStringAtPath(response.body(), "message", "content");
         if (content == null) {
             throw new RuntimeException("Unexpected Ollama response: " + AiOutputSanitizer.errorDetail(response.body()));
@@ -79,9 +80,19 @@ public final class OllamaProvider implements CommitMessageProvider {
      */
     static String options(AiRequest request) {
         return switch (request.kind()) {
-            case REVIEW -> "\"options\":{\"temperature\":0,\"seed\":0},";
+            case REVIEW -> "\"options\":{\"temperature\":0,\"seed\":0,\"num_ctx\":" + contextWindow(request) + "},";
             case COMPLETION -> "\"options\":{\"temperature\":0.1,\"num_predict\":" + request.maxOutputTokens() + "},";
-            default -> "";
+            default -> "\"options\":{\"num_ctx\":" + contextWindow(request) + "},";
         };
+    }
+
+    /**
+     * Context window for the whole prompt plus the answer. Without it Ollama uses its small default
+     * (2-4k tokens) and silently drops the start of a longer prompt: the rules and the first files.
+     * Three characters per token is on the safe side for code. Ollama lowers it to what the model has.
+     */
+    static int contextWindow(AiRequest request) {
+        int tokens = (request.instructions().length() + request.user().length()) / 3 + request.maxOutputTokens();
+        return Math.min(65_536, Math.max(4_096, (tokens / 1024 + 1) * 1024));
     }
 }

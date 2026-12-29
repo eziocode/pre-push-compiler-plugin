@@ -1385,7 +1385,10 @@ public final class GitHookInstaller {
             "  _review_scope=\"$(sed -n 's/^reviewScopeRegex=//p' \"$REVIEW_SETTINGS_FILE\" 2>/dev/null | head -n1)\"",
             "  if [ -z \"$_review_scope\" ]; then",
             "    REVIEW_IN_SCOPE=1",
-            "  elif grep -Eq \"$_review_scope\" \"$CHANGED_SET_FILE\" 2>/dev/null; then",
+            "  # bgrep when installed. Only a match is trusted: its regex dialect is not grep's (and another tool",
+            "  # shares the name), so anything else is decided by grep and can never skip a mandatory review.",
+            "  elif { command -v bgrep >/dev/null 2>&1 && bgrep --no-config -q -e \"$_review_scope\" \"$CHANGED_SET_FILE\" >/dev/null 2>&1; } "
+                + "|| grep -Eq \"$_review_scope\" \"$CHANGED_SET_FILE\" 2>/dev/null; then",
             "    REVIEW_IN_SCOPE=1",
             "  fi",
             "  _review_rule_mandate=\"$(awk '",

@@ -6,6 +6,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
@@ -87,18 +88,33 @@ public final class ProcessExecution {
         return run(builder, timeout, null, true, null);
     }
 
+    /**
+     * As {@link #runWithCompleteOutput(ProcessBuilder, Duration)} with {@code stdin}, stdout decoded as
+     * {@code charset}. ISO-8859-1 gives one char per byte, for output that states sizes in bytes.
+     */
+    public static Result runWithCompleteOutput(ProcessBuilder builder, Duration timeout, String stdin, Charset charset)
+        throws IOException, InterruptedException {
+        return run(builder, timeout, stdin, true, null, charset);
+    }
+
     private static Result run(ProcessBuilder processBuilder, Duration timeout, String stdin, boolean exact,
                               Observer observer)
+        throws IOException, InterruptedException {
+        return run(processBuilder, timeout, stdin, exact, observer, StandardCharsets.UTF_8);
+    }
+
+    private static Result run(ProcessBuilder processBuilder, Duration timeout, String stdin, boolean exact,
+                              Observer observer, Charset charset)
         throws IOException, InterruptedException {
         if (timeout.isNegative()) throw new IllegalArgumentException("Timeout must not be negative.");
         long timeoutNanos = timeout.toNanos();
         Process process = processBuilder.start();
         long started = System.nanoTime();
         if (observer != null) observer.started();
-        CompletableFuture<String> stdout = readAsync(process.getInputStream(), exact, observer);
+        CompletableFuture<String> stdout = readAsync(process.getInputStream(), exact, observer, charset);
         CompletableFuture<String> stderr = processBuilder.redirectErrorStream()
             ? CompletableFuture.completedFuture("")
-            : readAsync(process.getErrorStream(), false, null);
+            : readAsync(process.getErrorStream(), false, null, StandardCharsets.UTF_8);
         CompletableFuture<Void> input = stdin == null ? CompletableFuture.completedFuture(null)
             : CompletableFuture.runAsync(() -> {
                 try {
@@ -162,7 +178,8 @@ public final class ProcessExecution {
         }
     }
 
-    private static CompletableFuture<String> readAsync(InputStream inputStream, boolean exact, Observer observer) {
+    private static CompletableFuture<String> readAsync(InputStream inputStream, boolean exact, Observer observer,
+                                                       Charset charset) {
         return CompletableFuture.supplyAsync(() -> {
             try (InputStream in = inputStream) {
                 ByteArrayOutputStream buffer = new ByteArrayOutputStream();
@@ -179,7 +196,7 @@ public final class ProcessExecution {
                 }
                 if (line != null && line.size() > 0) notifyLine(observer, line);
                 if (exact && truncated) throw new IOException("Process output exceeded capture limit");
-                return buffer.toString(StandardCharsets.UTF_8);
+                return buffer.toString(charset);
             } catch (IOException e) {
                 throw new CompletionException(e);
             }

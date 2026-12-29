@@ -55,10 +55,10 @@ public final class CodexAppServer {
     private static final long RETRY_UNAVAILABLE_MILLIS = TimeUnit.MINUTES.toMillis(10);
     private static final int MAX_REQUESTS_PER_SERVER = 500;
 
-    /** Short base prompt replacing Codex's agent instructions; the task itself is in the user message. */
+    /** Short base prompt replacing Codex's agent instructions; the rules follow as developer instructions. */
     static final String BASE_INSTRUCTIONS =
-        "You are a non-interactive text generator called from an IDE plugin. Follow the instructions in the "
-            + "user message exactly and reply with the requested text only. Do not run commands or edit files.";
+        "You are a non-interactive text generator called from an IDE plugin. Follow the instructions you are "
+            + "given exactly and reply with the requested text only. Do not run commands or edit files.";
 
     /** Config overrides for the server: no MCP servers, no repo docs, no web search. */
     static final List<String> SERVER_CONFIG = List.of(

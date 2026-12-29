@@ -19,9 +19,36 @@ public final class CommitMessageValidator {
      * @param maxSubjectLength 0 for no limit
      * @param prefix           expanded prefix every subject must start with, "" for none
      * @param conventional     subject (after the prefix) must be {@code type(scope)!: text}
+     * @param body             whether the message needs a body after the subject
      */
-    public record Rules(int maxSubjectLength, @NotNull String prefix, boolean conventional) {
+    public record Rules(int maxSubjectLength, @NotNull String prefix, boolean conventional, @NotNull Body body) {
         public static final Rules NONE = new Rules(0, "", false);
+
+        public Rules(int maxSubjectLength, @NotNull String prefix, boolean conventional) {
+            this(maxSubjectLength, prefix, conventional, Body.OPTIONAL);
+        }
+    }
+
+    public enum Body {
+        /** Not checked. */
+        OPTIONAL,
+        /** Asked for again when missing, but a message without one is accepted (the user's own rules may forbid it). */
+        EXPECTED,
+        /** Asked for again when missing; still missing is an error. */
+        REQUIRED
+    }
+
+    static final String MISSING_BODY = "The body is missing. After the summary line, leave one blank line and write a "
+        + "body that says what changed and why, covering every changed file. One or two sentences are enough for a "
+        + "small change. Use only what the diff shows.";
+
+    /** {@code true} when {@code message} has text after its first line that is not the first line again. */
+    public static boolean hasBody(@NotNull String message) {
+        String m = message.strip();
+        int nl = m.indexOf('\n');
+        if (nl < 0) return false;
+        String body = m.substring(nl).strip();
+        return !body.isEmpty() && !body.equalsIgnoreCase(m.substring(0, nl).strip());
     }
 
     static final Pattern CONVENTIONAL = Pattern.compile(
@@ -30,10 +57,22 @@ public final class CommitMessageValidator {
     private CommitMessageValidator() {}
 
     /**
-     * Fixes what needs no judgement: adds a missing prefix. Everything else is left to
-     * {@link #violations} and the model.
+     * Fixes what needs no judgement: adds a missing prefix and the blank line between summary and body.
+     * Everything else is left to {@link #violations} and the model.
      */
     public static @NotNull String autoFix(@NotNull String message, @NotNull Rules rules) {
+        return withPrefix(separateBody(message), rules);
+    }
+
+    private static @NotNull String separateBody(@NotNull String message) {
+        int nl = message.indexOf('\n');
+        if (nl < 0 || message.substring(0, nl).isBlank()) return message;
+        int next = message.indexOf('\n', nl + 1);
+        String second = message.substring(nl + 1, next < 0 ? message.length() : next);
+        return second.isBlank() ? message : message.substring(0, nl) + "\n\n" + message.substring(nl + 1);
+    }
+
+    private static @NotNull String withPrefix(@NotNull String message, @NotNull Rules rules) {
         if (rules.prefix().isBlank() || message.isBlank()) return message;
         String prefix = rules.prefix();
         if (message.startsWith(prefix) || message.startsWith(prefix.strip())) return message;
@@ -65,6 +104,10 @@ public final class CommitMessageValidator {
         if (rules.conventional() && !CONVENTIONAL.matcher(rest).matches()) {
             out.add("The subject must follow Conventional Commits: <type>(<optional scope>): <subject>, "
                 + "with type one of feat, fix, refactor, docs, test, chore, style, perf, ci, build, revert.");
+        }
+        if (rules.body() != Body.OPTIONAL && !hasBody(message)) {
+            out.add(MISSING_BODY + (rules.body() == Body.EXPECTED
+                ? " Leave it out only if the project's rules ask for a message without a body." : ""));
         }
         String lower = message.toLowerCase(java.util.Locale.ROOT);
         if (message.contains("```")) out.add("Remove the code fences.");

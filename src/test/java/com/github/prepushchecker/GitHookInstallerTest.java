@@ -992,6 +992,29 @@ public class GitHookInstallerTest extends BasePlatformTestCase {
         assertEquals(1, Files.readAllLines(invocations, StandardCharsets.UTF_8).size());
     }
 
+    /** bgrep may only confirm that a file is in review scope; whatever else it does, grep decides. */
+    public void testReviewScopeCheckWithAndWithoutBgrep() throws Exception {
+        for (int bgrepExit : new int[]{-1, 0, 1, 2}) { // -1: not installed
+            for (boolean inScope : new boolean[]{true, false}) {
+                if (!inScope && bgrepExit != 1) continue; // one run that reaches the build is enough
+                File repo = createFallbackRepository("prepushchecker-review-scope", false);
+                HookFixture fixture = installHookFixture(repo);
+                Path state = Files.createDirectories(repo.toPath().resolve(".idea/pre-push-checker"));
+                Files.writeString(state.resolve("settings"), "reviewEnabled=true\nreviewMandatory=true\n"
+                    + "reviewScopeRegex=" + (inScope ? "^((.*/)?[^/]*\\.java)$" : "^(docs/.*)$") + "\n", StandardCharsets.UTF_8);
+                Files.writeString(repo.toPath().resolve(".prepush-review.md"), "Review.\n", StandardCharsets.UTF_8);
+                if (bgrepExit >= 0) {
+                    Path bgrep = fixture.fakeBin().resolve("bgrep");
+                    Files.writeString(bgrep, "#!/usr/bin/env sh\nexit " + bgrepExit + "\n", StandardCharsets.UTF_8);
+                    assertTrue(bgrep.toFile().setExecutable(true, false));
+                }
+                HookRun run = runHook(fixture, Map.of("PRE_PUSH_CHECKER_COMMAND", "true"));
+                assertEquals("bgrep exit " + bgrepExit + ", in scope " + inScope + "\n" + run.output(),
+                    inScope, run.output().contains("AI review is mandatory"));
+            }
+        }
+    }
+
     private static File createFallbackRepository(String prefix, boolean includePom)
         throws Exception {
         File repo = createTempDir(prefix);
