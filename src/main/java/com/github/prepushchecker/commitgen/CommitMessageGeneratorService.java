@@ -126,9 +126,10 @@ public final class CommitMessageGeneratorService {
     }
 
     /**
-     * Generates, fixes what needs no judgement (a missing prefix), and when the message still breaks a
-     * checkable rule asks once more with the breaks listed. Returns whichever answer breaks fewer
-     * rules: the user always gets a message, never an error for a rule miss.
+     * Generates, fixes what needs no judgement (a missing prefix or blank line), and when the message still
+     * breaks a checkable rule asks once more with the breaks listed. Returns the better answer: one with
+     * a body first, then the one that breaks fewer rules. A rule miss is no error, except a missing body
+     * that the plugin's own format requires: nothing is made up to fill it.
      */
     static @NotNull String generateValid(@NotNull CommitMessageProvider provider,
                                          @NotNull CommitMessagePromptBuilder.Prompt prompt,
@@ -140,18 +141,33 @@ public final class CommitMessageGeneratorService {
         List<String> broken = CommitMessageValidator.violations(first, rules);
         if (broken.isEmpty()) return first;
         LOG.info("Commit message breaks " + broken.size() + " rule(s), asking for a fix: " + broken);
+        String best = first;
+        Exception retryFailure = null;
         try {
             AiRequest repair = AiRequest.commitMessage(prompt.system(),
                 CommitMessageValidator.repairPrompt(prompt.user(), first, broken)).withPartial(onPartial);
             String second = CommitMessageValidator.autoFix(AiOutputSanitizer.cleanOrThrow(provider.generate(repair)), rules);
-            List<String> stillBroken = CommitMessageValidator.violations(second, rules);
-            if (stillBroken.size() <= broken.size()) return second;
+            boolean checkBody = rules.body() != CommitMessageValidator.Body.OPTIONAL;
+            boolean firstHasBody = checkBody && CommitMessageValidator.hasBody(first);
+            boolean secondHasBody = checkBody && CommitMessageValidator.hasBody(second);
+            if (firstHasBody == secondHasBody
+                    ? CommitMessageValidator.violations(second, rules).size() <= broken.size() : secondHasBody) {
+                best = second;
+            }
         } catch (com.intellij.openapi.progress.ProcessCanceledException | InterruptedException e) {
             throw e;
         } catch (Exception e) {
             LOG.info("Commit message repair failed, keeping the first answer: " + e.getMessage());
+            retryFailure = e;
         }
-        return first;
+        if (rules.body() == CommitMessageValidator.Body.REQUIRED && !CommitMessageValidator.hasBody(best)) {
+            throw new IllegalStateException(provider.id().displayName() + " returned only a summary line, "
+                + (retryFailure == null ? "also when asked again for a body:" : "and asking again failed ("
+                    + AiOutputSanitizer.truncate(String.valueOf(retryFailure.getMessage()), 200) + "):")
+                + "\n" + best.strip()
+                + "\nTry again, or choose another model in " + CommitMessageSettings.SETTINGS_PATH + ".", retryFailure);
+        }
+        return best;
     }
 
     private static @org.jetbrains.annotations.Nullable String awaitQuietly(
@@ -179,7 +195,7 @@ public final class CommitMessageGeneratorService {
     /** Convenience overload for testing with a custom diff string. */
     public @NotNull String generateForDiff(@NotNull String diff) throws Exception {
         CommitMessagePromptBuilder.Prompt prompt = CommitMessagePromptBuilder.buildForDiff(project, diff);
-        return AiOutputSanitizer.cleanOrThrow(resolveProvider().generate(prompt.system(), prompt.user()));
+        return generateValid(resolveProvider(), prompt, null);
     }
 
     /** The provider selected in settings (OpenAI when the stored value is unknown). */

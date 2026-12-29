@@ -47,18 +47,15 @@ public final class LlmCliProvider implements CommitMessageProvider {
         List<String> cmd = new ArrayList<>();
         cmd.add(path);
         cmd.add("-s");
-        cmd.add(request.structured()
-            ? request.system().strip() + "\n\nReply with ONLY the JSON object described above."
-            : request.system());
+        cmd.add(request.instructions());
         if (model != null && !model.isBlank()) {
             cmd.add("-m");
             cmd.add(model.trim());
         }
-        cmd.add(request.user());
 
         Path workDir = AiCliRunner.createWorkDir();
         try {
-            String out = AiCliRunner.run(label, cmd, null, workDir, Map.of(), request.timeout(), HINT);
+            String out = AiCliRunner.run(label, cmd, request.user(), workDir, Map.of(), request.timeout(), HINT);
             return AiCliRunner.finish(label, out, HINT, request);
         } finally {
             AiCliRunner.deleteQuietly(workDir);

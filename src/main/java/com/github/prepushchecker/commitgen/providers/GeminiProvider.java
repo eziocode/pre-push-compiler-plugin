@@ -13,6 +13,8 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
+import java.util.Map;
 
 /**
  * Sends requests to the Google Gemini generateContent API.
@@ -25,7 +27,7 @@ public final class GeminiProvider implements CommitMessageProvider {
 
     @Override
     public @NotNull String generate(@NotNull AiRequest request) throws Exception {
-        String systemPrompt = request.system();
+        String systemPrompt = request.instructions();
         String userPrompt = request.user();
         CommitMessageSettings settings = CommitMessageSettings.getInstance();
         String apiKey = settings.loadApiKey(Id.GEMINI);
@@ -63,12 +65,29 @@ public final class GeminiProvider implements CommitMessageProvider {
             throw new RuntimeException(
                 "Gemini API error " + response.statusCode() + ": " + AiOutputSanitizer.errorDetail(response.body()));
         }
-        String text = JsonUtil.extractStringAtPath(
-            response.body(), "candidates", 0, "content", "parts", 0, "text");
+        request.requireComplete("Gemini", "MAX_TOKENS".equals(
+            JsonUtil.extractStringAtPath(response.body(), "candidates", 0, "finishReason")));
+        String text = answerText(response.body());
         if (text == null) {
             throw new RuntimeException("Unexpected Gemini response: " + AiOutputSanitizer.errorDetail(response.body()));
         }
         return text.trim();
+    }
+
+    /** All text parts of the first candidate joined, thoughts left out; {@code null} when there are none. */
+    static String answerText(String body) {
+        if (!(JsonUtil.parse(body) instanceof Map<?, ?> root) || !(root.get("candidates") instanceof List<?> candidates)
+            || candidates.isEmpty() || !(candidates.get(0) instanceof Map<?, ?> first)
+            || !(first.get("content") instanceof Map<?, ?> content) || !(content.get("parts") instanceof List<?> parts)) {
+            return null;
+        }
+        StringBuilder out = new StringBuilder();
+        for (Object part : parts) {
+            if (part instanceof Map<?, ?> p && p.get("text") instanceof String text && !Boolean.TRUE.equals(p.get("thought"))) {
+                out.append(text);
+            }
+        }
+        return out.length() == 0 ? null : out.toString();
     }
 
     @Override

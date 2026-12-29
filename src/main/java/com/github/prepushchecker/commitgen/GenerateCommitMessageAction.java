@@ -1,7 +1,7 @@
 package com.github.prepushchecker.commitgen;
 
-import com.intellij.notification.NotificationGroupManager;
-import com.intellij.notification.NotificationType;
+import com.github.prepushchecker.notifications.PluginNotifications.Category;
+import com.github.prepushchecker.notifications.PluginNotifications;
 import com.intellij.openapi.actionSystem.ActionUpdateThread;
 import com.intellij.openapi.actionSystem.AnAction;
 import com.intellij.openapi.actionSystem.AnActionEvent;
@@ -128,9 +128,10 @@ public final class GenerateCommitMessageAction extends AnAction {
                     indicator.setIndeterminate(true);
                     indicator.setText("Contacting AI provider…");
                     AtomicBoolean finished = new AtomicBoolean();
+                    java.util.concurrent.atomic.AtomicReference<String> lastPartial = new java.util.concurrent.atomic.AtomicReference<>();
                     try {
                         java.util.function.Consumer<String> onPartial = commitWorkflowUi == null ? null
-                            : partialWriter(project, commitWorkflowUi, indicator, finished);
+                            : partialWriter(project, commitWorkflowUi, indicator, finished, lastPartial);
                         String message = CommitMessageGeneratorService.getInstance(project)
                             .generate(includedChanges, includedUnversioned, currentText, onPartial);
                         indicator.checkCanceled();
@@ -158,18 +159,14 @@ public final class GenerateCommitMessageAction extends AnAction {
                     } catch (Exception ex) {
                         finished.set(true);
                         if (indicator.isCanceled()) return;
+                        restoreText(project, commitWorkflowUi, currentText, lastPartial.get());
                         ApplicationManager.getApplication().invokeLater(() -> {
                             if (project.isDisposed()) return;
                             String msg = ex.getMessage() != null
                                 ? ex.getMessage()
                                 : ex.getClass().getSimpleName();
-                            NotificationGroupManager.getInstance()
-                                .getNotificationGroup("Pre-Push Compilation Checker")
-                                .createNotification(
-                                    "AI commit message generation failed",
-                                    msg,
-                                    NotificationType.WARNING)
-                                .notify(project);
+                            PluginNotifications.show(project, Category.ERROR,
+                                "AI commit message generation failed", msg);
                         }, ModalityState.any());
                     } finally {
                         generationState.set(false);
@@ -190,7 +187,8 @@ public final class GenerateCommitMessageAction extends AnAction {
     private static @NotNull java.util.function.Consumer<String> partialWriter(@NotNull Project project,
                                                                             @NotNull CommitWorkflowUi ui,
                                                                             @NotNull ProgressIndicator indicator,
-                                                                            @NotNull AtomicBoolean finished) {
+                                                                            @NotNull AtomicBoolean finished,
+                                                                            @NotNull java.util.concurrent.atomic.AtomicReference<String> shown) {
         java.util.concurrent.atomic.AtomicLong last = new java.util.concurrent.atomic.AtomicLong();
         java.util.concurrent.atomic.AtomicReference<String> latest = new java.util.concurrent.atomic.AtomicReference<>();
         java.util.concurrent.atomic.AtomicBoolean queued = new java.util.concurrent.atomic.AtomicBoolean();
@@ -203,9 +201,20 @@ public final class GenerateCommitMessageAction extends AnAction {
                 queued.set(false);
                 if (finished.get() || project.isDisposed() || indicator.isCanceled()) return;
                 String partial = latest.get();
-                if (partial != null && !partial.isBlank()) ui.getCommitMessageUi().setText(partial.strip());
+                if (partial == null || partial.isBlank()) return;
+                shown.set(partial.strip());
+                ui.getCommitMessageUi().setText(partial.strip());
             });
         };
+    }
+
+    /** After a failure: the unfinished answer must not stay in the commit field looking like a message. */
+    private static void restoreText(@NotNull Project project, CommitWorkflowUi ui, String before, String partial) {
+        if (ui == null || partial == null) return;
+        com.github.prepushchecker.WriteSafeEdt.invokeLater(() -> {
+            if (project.isDisposed() || !partial.equals(ui.getCommitMessageUi().getText().strip())) return; // edited since
+            ui.getCommitMessageUi().setText(before == null ? "" : before);
+        });
     }
 
     private static CommitWorkflowUi getCommitWorkflowUi(@NotNull AnActionEvent e) {

@@ -1,9 +1,9 @@
 package com.github.prepushchecker.stats;
 
+import com.github.prepushchecker.notifications.PluginNotifications.Category;
+import com.github.prepushchecker.notifications.PluginNotifications;
 import com.intellij.notification.Notification;
 import com.intellij.notification.NotificationAction;
-import com.intellij.notification.NotificationGroupManager;
-import com.intellij.notification.NotificationType;
 import com.intellij.openapi.Disposable;
 import com.intellij.openapi.actionSystem.AnActionEvent;
 import com.intellij.openapi.application.Application;
@@ -53,7 +53,6 @@ public final class SharedStats implements PersistentStateComponent<SharedStats.S
     }
 
     private static final long UPLOAD_INTERVAL_MINUTES = 30;
-    private static final String NOTIFICATION_GROUP_ID = "Pre-Push Compilation Checker";
 
     private SharedState state = new SharedState();
     private volatile ScheduledFuture<?> uploads;
@@ -170,24 +169,20 @@ public final class SharedStats implements PersistentStateComponent<SharedStats.S
         }
         ApplicationManager.getApplication().invokeLater(() -> {
             if (project.isDisposed()) return;
-            Notification notification = NotificationGroupManager.getInstance()
-                .getNotificationGroup(NOTIFICATION_GROUP_ID)
-                .createNotification(
-                    "Anonymous usage counts are shared",
-                    "This IDE's Push Stats counts are added to the public total on the project's "
-                        + "GitHub page. Only counts are sent (checks passed, pushes blocked, errors "
-                        + "caught, timeouts, plugin and IDE version) with a random install ID. No "
-                        + "code, file names, paths, messages or project names. Change it any time "
-                        + "under Settings | Tools | Pre-Push Checker | Usage Statistics.",
-                    NotificationType.INFORMATION);
-            notification.addAction(new NotificationAction("Turn off") {
+            NotificationAction turnOff = new NotificationAction("Turn off") {
                 @Override
                 public void actionPerformed(@NotNull AnActionEvent e, @NotNull Notification n) {
                     setConsent(false);
                     n.expire();
                 }
-            });
-            notification.notify(project);
+            };
+            PluginNotifications.show(project, Category.INFORMATION, "Anonymous usage counts are shared",
+                    "This IDE's Push Stats counts are added to the public total on the project's "
+                        + "GitHub page. Only counts are sent (checks passed, pushes blocked, errors "
+                        + "caught, timeouts, plugin and IDE version) with a random install ID. No "
+                        + "code, file names, paths, messages or project names. Change it any time "
+                        + "under Settings | Tools | Pre-Push Checker | Usage Statistics.",
+                    turnOff);
         });
     }
 

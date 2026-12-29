@@ -1,7 +1,7 @@
 package com.github.prepushchecker;
 
-import com.intellij.notification.NotificationGroupManager;
-import com.intellij.notification.NotificationType;
+import com.github.prepushchecker.notifications.PluginNotifications.Category;
+import com.github.prepushchecker.notifications.PluginNotifications;
 import com.intellij.openapi.Disposable;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.components.Service;
@@ -100,13 +100,8 @@ public final class BypassController implements Disposable {
         fireListeners();
         ApplicationManager.getApplication().invokeLater(() -> {
             if (project.isDisposed()) return;
-            NotificationGroupManager.getInstance()
-                .getNotificationGroup("Pre-Push Compilation Checker")
-                .createNotification(
-                    "Push check bypass turned off",
-                    "The 1-hour limit was reached. Pushes are compiled again.",
-                    NotificationType.INFORMATION)
-                .notify(project);
+            PluginNotifications.show(project, Category.INFORMATION, "Push check bypass turned off",
+                "The 1-hour limit was reached. Pushes are compiled again.");
         });
     }
 

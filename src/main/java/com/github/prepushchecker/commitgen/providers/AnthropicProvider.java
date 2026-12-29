@@ -25,7 +25,7 @@ public final class AnthropicProvider implements CommitMessageProvider {
 
     @Override
     public @NotNull String generate(@NotNull AiRequest request) throws Exception {
-        String systemPrompt = request.system();
+        String systemPrompt = request.instructions();
         String userPrompt = request.user();
         CommitMessageSettings settings = CommitMessageSettings.getInstance();
         String apiKey = settings.loadApiKey(Id.ANTHROPIC);
@@ -47,6 +47,8 @@ public final class AnthropicProvider implements CommitMessageProvider {
             throw new RuntimeException(
                 "Anthropic API error " + response.statusCode() + ": " + AiOutputSanitizer.errorDetail(response.body()));
         }
+        request.requireComplete("Anthropic", "max_tokens".equals(
+            JsonUtil.extractStringAtPath(response.body(), "stop_reason")));
         String text = JsonUtil.extractStringAtPath(response.body(), "content", 0, "text");
         if (text == null) {
             throw new RuntimeException("Unexpected Anthropic response: " + AiOutputSanitizer.errorDetail(response.body()));

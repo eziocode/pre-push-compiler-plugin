@@ -4,6 +4,8 @@ import com.github.prepushchecker.commitgen.AiRequest;
 import com.github.prepushchecker.commitgen.CommitMessageGeneratorService;
 import com.github.prepushchecker.commitgen.CommitMessageProvider;
 import com.github.prepushchecker.commitgen.SensitivePaths;
+import com.github.prepushchecker.notifications.PluginNotifications.Category;
+import com.github.prepushchecker.notifications.PluginNotifications;
 import com.intellij.codeInsight.hint.HintManager;
 import com.intellij.codeInsight.intention.preview.IntentionPreviewUtils;
 import com.intellij.codeInsight.lookup.Lookup;
@@ -11,10 +13,7 @@ import com.intellij.codeInsight.lookup.LookupManager;
 import com.intellij.codeInsight.lookup.LookupManagerListener;
 import com.intellij.codeInsight.template.TemplateManager;
 import com.intellij.injected.editor.EditorWindow;
-import com.intellij.notification.Notification;
 import com.intellij.notification.NotificationAction;
-import com.intellij.notification.NotificationGroupManager;
-import com.intellij.notification.NotificationType;
 import com.intellij.openapi.Disposable;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.application.ModalityState;
@@ -57,7 +56,6 @@ import java.util.function.Function;
 public final class InlineSuggestService implements Disposable {
     public static final int FAILURES_BEFORE_PAUSE = 3;
 
-    static final String NOTIFICATION_GROUP = "Pre-Push Compilation Checker";
     static final String SETTINGS_PAGE = "Inline Suggestions";
 
     private static final Logger LOG = Logger.getInstance(InlineSuggestService.class);
@@ -530,22 +528,19 @@ public final class InlineSuggestService implements Disposable {
 
     private static void notifyFailed(Project project, String message) {
         notify(project, "Inline suggestion failed: " + StringUtil.escapeXmlEntities(message),
-            NotificationType.WARNING);
+            Category.WARNING);
     }
 
     private static void notifyPaused(Project project, String message) {
         notify(project, "Inline suggestions paused: " + StringUtil.escapeXmlEntities(message),
-            NotificationType.WARNING);
+            Category.WARNING);
     }
 
-    private static void notify(Project project, String content, NotificationType type) {
+    private static void notify(Project project, String content, Category category) {
         if (project.isDisposed()) return;
-        Notification notification = NotificationGroupManager.getInstance()
-            .getNotificationGroup(NOTIFICATION_GROUP)
-            .createNotification(content, type);
-        notification.addAction(NotificationAction.createSimpleExpiring("Open Inline Suggestions settings",
-            () -> ShowSettingsUtil.getInstance().showSettingsDialog(project, SETTINGS_PAGE)));
-        notification.notify(project);
+        PluginNotifications.show(project, category, "", content,
+            NotificationAction.createSimpleExpiring("Open Inline Suggestions settings",
+                () -> ShowSettingsUtil.getInstance().showSettingsDialog(project, SETTINGS_PAGE)));
     }
 
     private static String message(Throwable t) {

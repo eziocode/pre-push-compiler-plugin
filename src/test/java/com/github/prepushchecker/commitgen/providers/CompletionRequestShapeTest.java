@@ -22,7 +22,6 @@ public class CompletionRequestShapeTest extends TestCase {
     public void testOllamaCompletionOptions() {
         AiRequest c = AiRequest.completion("s", "u", null, AiRequest.COMPLETION_FAST_TIMEOUT);
         assertEquals("\"options\":{\"temperature\":0.1,\"num_predict\":256},", OllamaProvider.options(c));
-        assertEquals("", OllamaProvider.options(AiRequest.commitMessage("s", "u")));
         assertTrue(OllamaProvider.options(AiRequest.review("s", "u")).contains("\"seed\":0"));
     }
 

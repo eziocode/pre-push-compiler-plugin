@@ -6,6 +6,38 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ---
 
+## [3.7.0] - 2026-12-29
+
+### Added
+
+- **Settings > Tools > Pre-Push Checker > Notifications**: how many seconds success messages, information, warnings and errors stay on screen, or "Keep until dismissed" for each, with **Reset to defaults**. Changes apply to the next notification, without a restart.
+
+### Changed
+
+- AI review sends the rest of each changed file along with its diff, up to about 20,000 characters per file and only in the room the diffs leave. A rule about code elsewhere in the file (a list, a field, an import) can now be checked instead of guessed. **Note:** unchanged code of a reviewed file now also goes to your AI provider; files outside the review scope and files that usually hold secrets are still never sent.
+- Every AI provider gets the same review input, commit input and instructions, built in one place.
+- Commit messages have a summary line, a blank line and a body that says what changed and why and covers every checked file, also for a one-file change. If the body is missing, the AI is asked once more; if it is still missing you get an error instead of a one-line message. Your own rules file or extra instructions win: with them a message without a body is accepted after the second try, and "subject line only" or "no body" turns the check off.
+- For a commit that completes a merge, the AI is told which merge it is and which files had conflicts.
+- Up to 40,000 characters of diff go into a commit message request (was 16,000).
+- The git hook uses `bgrep`, when installed, to check whether pushed files are in review scope, and falls back to `grep`.
+- Notifications hide sooner: success and confirmations after 3 seconds, information after 5, warnings after 8. Before, they stayed 10 seconds counted from the next mouse move or key press, so with no input they did not go away at all. The time pauses while the IDE is in the background or the pointer is over the message.
+- Errors, and every notification with a button (Show Findings, Review Now, Install Hooks, Open settings), stay until dismissed. They have their own group in the IDE's notification settings, "Pre-Push Compilation Checker: needs attention", so a short message no longer replaces them on screen. "No popup" set for the plugin's existing group applies to both.
+- A failed AI commit message and a failed Git hook repair are shown as errors instead of warnings.
+- Hidden notifications stay in the Notifications tool window with working buttons.
+
+### Fixed
+
+- Finding the files to review took very long with many changed files, above all in a merge: git was started several times for every file. Files are now asked for in batches. In a test repository with a 300-file merge, finding the files of the merge in progress went from about 10 s to under 1 s, and the check on push from 23 s to about 2 s. The push check selects the same files as before.
+- "Review only my own commits; skip changes brought in by merges" had no effect until the merge was committed: a review of local changes during a merge sent every file the other branch brought in. It now sends the same as after the commit: your own unpushed lines and your conflict resolutions. The result says how many files were skipped.
+- Codex wrote one-line commit messages: its answer format told it to leave the body empty.
+- Commit messages missed changes, with every provider: when one checked file was staged, checked files that were not staged were left out, as was the unstaged part of a partly staged file; a file with a merge conflict was reduced to its name; a renamed file looked new; and the first new, not yet added file was merged into the file before it.
+- Codex was told to follow the rules in the user message while they are sent as developer instructions, and its review answer was not held to a format.
+- Ollama silently dropped the start of a long prompt (the rules and first files) because no context size was set.
+- An answer cut off at the model's output limit is reported instead of being used, and the output limit of API reviews is doubled to 8,192 tokens. OpenAI and Copilot models that need `max_completion_tokens` work.
+- Gemini answers in several parts were cut to the first part. The `llm` CLI gets the prompt on standard input, so a large one no longer exceeds the command line limit; for other CLIs that take the prompt as an argument the plugin stays below that limit.
+- Line numbers in the review of a pushed new file were off when the file starts with blank lines.
+- When generating a commit message fails, the unfinished text is removed from the commit field.
+
 ## [3.6.0] - 2026-12-03
 
 ### Changed

@@ -20,7 +20,7 @@ import java.util.function.Consumer;
 public final class OnboardingSteps {
 
     /** Highest {@link Step#sinceRevision()} below. */
-    public static final int CURRENT_REVISION = 1;
+    public static final int CURRENT_REVISION = 2;
 
     private static final String TOOL_WINDOW_ID = "Compilation Checker";
 
@@ -61,7 +61,13 @@ public final class OnboardingSteps {
                 "Ghost-text suggestions as you type, or on demand with <b>Alt+\\</b>. Tab accepts. Off by default; "
                     + "the status bar widget turns it on and off.",
                 IconLoader.getIcon("/icons/inlineSuggest.svg", OnboardingSteps.class),
-                "Open Inline Suggestions settings", p -> openSettings(p, "Inline Suggestions"))
+                "Open Inline Suggestions settings", p -> openSettings(p, "Inline Suggestions")),
+            new Step("notification-delays", 2, "Notifications that get out of the way",
+                "Success messages hide after 3 seconds, information after 5 and warnings after 8. Errors and messages "
+                    + "with a button stay until you dismiss them. Everything remains in the Notifications tool window. "
+                    + "Settings > Tools > Pre-Push Checker > Notifications changes the times.",
+                AllIcons.Toolwindows.Notifications, "Open Pre-Push Checker settings",
+                p -> openSettings(p, "Pre-Push Checker"))
         );
     }
 

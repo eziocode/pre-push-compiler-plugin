@@ -54,4 +54,12 @@ public interface CommitMessageProvider {
 
     @NotNull
     Id id();
+
+    /**
+     * Longest prompt (instructions and input together) this provider can be given. Only a CLI that takes
+     * the prompt as a command line argument has a limit below what the plugin ever sends.
+     */
+    default int maxPromptChars() {
+        return Integer.MAX_VALUE;
+    }
 }

@@ -204,5 +204,10 @@ public final class AiCallScheduler {
         public @NotNull Id id() {
             return delegate.id();
         }
+
+        @Override
+        public int maxPromptChars() {
+            return delegate.maxPromptChars();
+        }
     }
 }

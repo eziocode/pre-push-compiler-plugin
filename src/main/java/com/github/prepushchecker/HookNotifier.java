@@ -1,9 +1,9 @@
 package com.github.prepushchecker;
 
+import com.github.prepushchecker.notifications.PluginNotifications.Category;
+import com.github.prepushchecker.notifications.PluginNotifications;
 import com.intellij.notification.Notification;
 import com.intellij.notification.NotificationAction;
-import com.intellij.notification.NotificationGroupManager;
-import com.intellij.notification.NotificationType;
 import com.intellij.openapi.actionSystem.AnActionEvent;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.progress.ProgressIndicator;
@@ -23,7 +23,6 @@ import java.util.List;
  * one-click install. At most one such notification is live per project.
  */
 final class HookNotifier {
-    static final String NOTIFICATION_GROUP_ID = "Pre-Push Compilation Checker";
     private static final Key<Notification> NOT_INSTALLED_NOTIFICATION =
         Key.create("prepushchecker.hookNotInstalledNotification");
 
@@ -33,16 +32,12 @@ final class HookNotifier {
     static void offerSetup(Project project) {
         ApplicationManager.getApplication().invokeLater(() -> {
             if (project.isDisposed() || GitHookInstaller.isRemovalStarted() || !HookSetup.get(project).claimPrompt()) return;
-            Notification prompt = NotificationGroupManager.getInstance().getNotificationGroup(NOTIFICATION_GROUP_ID)
-                .createNotification("Install pre-push hooks for this project?",
-                    "Enable checks for current and future Git roots in "
-                        + StringUtil.escapeXmlEntities(project.getName())
-                        + ". You can also install them later from Compilation Checker.",
-                    NotificationType.INFORMATION);
-            prompt.addAction(com.intellij.notification.NotificationAction.createSimpleExpiring("Install Hooks",
-                () -> install(project)));
-            prompt.addAction(com.intellij.notification.NotificationAction.createSimpleExpiring("Skip", () -> {}));
-            prompt.notify(project);
+            PluginNotifications.show(project, Category.INFORMATION, "Install pre-push hooks for this project?",
+                "Enable checks for current and future Git roots in "
+                    + StringUtil.escapeXmlEntities(project.getName())
+                    + ". You can also install them later from Compilation Checker.",
+                NotificationAction.createSimpleExpiring("Install Hooks", () -> install(project)),
+                NotificationAction.createSimpleExpiring("Skip", () -> {}));
         });
     }
 
@@ -52,26 +47,19 @@ final class HookNotifier {
         String detail = failures.get(0).statusText();
         ApplicationManager.getApplication().invokeLater(() -> {
             if (project.isDisposed()) return;
-            Notification existing = project.getUserData(NOT_INSTALLED_NOTIFICATION);
-            if (existing != null && !existing.isExpired()) return;
+            // Closing this balloon expires it (it is a sticky one), which must not bring it back at the
+            // next check: only installing or clear() makes room for a new one.
+            if (project.getUserData(NOT_INSTALLED_NOTIFICATION) != null) return;
 
-            Notification notification = NotificationGroupManager.getInstance()
-                .getNotificationGroup(NOTIFICATION_GROUP_ID)
-                .createNotification(
-                    "Pre-push hook not installed",
-                    "Compilation checks will not run on <code>git push</code> for "
-                        + StringUtil.escapeXmlEntities(project.getName()) + ".<br>"
-                        + StringUtil.escapeXmlEntities(detail),
-                    NotificationType.WARNING
-                );
-            notification.addAction(new NotificationAction("Install Pre-Push Hook") {
+            NotificationAction install = new NotificationAction("Install Pre-Push Hook") {
                 @Override
                 public void actionPerformed(@NotNull AnActionEvent e, @NotNull Notification n) {
                     n.expire();
+                    project.putUserData(NOT_INSTALLED_NOTIFICATION, null);
                     install(project);
                 }
-            });
-            notification.addAction(new NotificationAction("Open Compilation Checker") {
+            };
+            NotificationAction open = new NotificationAction("Open Compilation Checker") {
                 @Override
                 public void actionPerformed(@NotNull AnActionEvent e, @NotNull Notification n) {
                     ToolWindow toolWindow = ToolWindowManager.getInstance(project)
@@ -80,9 +68,13 @@ final class HookNotifier {
                         toolWindow.show(null);
                     }
                 }
-            });
-            project.putUserData(NOT_INSTALLED_NOTIFICATION, notification);
-            notification.notify(project);
+            };
+            project.putUserData(NOT_INSTALLED_NOTIFICATION, PluginNotifications.show(project, Category.WARNING,
+                "Pre-push hook not installed",
+                "Compilation checks will not run on <code>git push</code> for "
+                    + StringUtil.escapeXmlEntities(project.getName()) + ".<br>"
+                    + StringUtil.escapeXmlEntities(detail),
+                install, open));
         });
     }
 
@@ -122,15 +114,9 @@ final class HookNotifier {
     private static void notifyInstalled(@NotNull Project project) {
         ApplicationManager.getApplication().invokeLater(() -> {
             if (project.isDisposed()) return;
-            NotificationGroupManager.getInstance()
-                .getNotificationGroup(NOTIFICATION_GROUP_ID)
-                .createNotification(
-                    "Pre-push hook installed",
-                    "Compilation checks will run before each <code>git push</code> in "
-                        + StringUtil.escapeXmlEntities(project.getName()) + ".",
-                    NotificationType.INFORMATION
-                )
-                .notify(project);
+            PluginNotifications.show(project, Category.SUCCESS, "Pre-push hook installed",
+                "Compilation checks will run before each <code>git push</code> in "
+                    + StringUtil.escapeXmlEntities(project.getName()) + ".");
         });
     }
 }

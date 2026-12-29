@@ -1,9 +1,9 @@
 package com.github.prepushchecker;
 
 import com.github.prepushchecker.commitgen.CommitMessageGeneratorService;
+import com.github.prepushchecker.notifications.PluginNotifications.Category;
+import com.github.prepushchecker.notifications.PluginNotifications;
 import com.intellij.ide.util.PropertiesComponent;
-import com.intellij.notification.NotificationGroupManager;
-import com.intellij.notification.NotificationType;
 import com.intellij.icons.AllIcons;
 import com.intellij.ide.BrowserUtil;
 import com.intellij.openapi.vcs.changes.ChangeListManager;
@@ -435,13 +435,10 @@ final class CompilationCheckerPanel extends JPanel implements Disposable {
                         }
                         merged.addAll(raw);
                         service.setErrors(merged);
-                        NotificationGroupManager.getInstance()
-                            .getNotificationGroup("Pre-Push Compilation Checker")
-                            .createNotification("Cross-layer import check",
-                                errors.isEmpty() ? "No layer violations at HEAD."
-                                    : errors.size() + " layer violation(s) at HEAD.",
-                                errors.isEmpty() ? NotificationType.INFORMATION : NotificationType.WARNING)
-                            .notify(project);
+                        PluginNotifications.show(project, errors.isEmpty() ? Category.SUCCESS : Category.WARNING,
+                            "Cross-layer import check",
+                            errors.isEmpty() ? "No layer violations at HEAD."
+                                : errors.size() + " layer violation(s) at HEAD.");
                     }, ModalityState.defaultModalityState());
                 }
             });
@@ -755,10 +752,7 @@ final class CompilationCheckerPanel extends JPanel implements Disposable {
                             hookStatusText = message;
                             onServiceUpdate();
                             if (!result.isSuccess()) {
-                                NotificationGroupManager.getInstance()
-                                    .getNotificationGroup("Pre-Push Compilation Checker")
-                                    .createNotification("Git hook repair failed", message, NotificationType.WARNING)
-                                    .notify(project);
+                                PluginNotifications.show(project, Category.ERROR, "Git hook repair failed", message);
                             }
                         }, ModalityState.defaultModalityState());
                     }
@@ -852,13 +846,8 @@ final class CompilationCheckerPanel extends JPanel implements Disposable {
                                     String msg = ex.getMessage() != null
                                         ? ex.getMessage()
                                         : ex.getClass().getSimpleName();
-                                    NotificationGroupManager.getInstance()
-                                        .getNotificationGroup("Pre-Push Compilation Checker")
-                                        .createNotification(
-                                            "AI commit message generation failed",
-                                            msg,
-                                            NotificationType.WARNING)
-                                        .notify(project);
+                                    PluginNotifications.show(project, Category.ERROR,
+                                        "AI commit message generation failed", msg);
                                 }, com.intellij.openapi.application.ModalityState.defaultModalityState());
                         }
                     }
